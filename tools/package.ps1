@@ -34,6 +34,8 @@ $parts = @(
     @{ From = 'config\console.ini';     To = 'defaults\console.ini' },
     @{ From = 'README.md';              To = 'README.md' },
     # The documents the README links to, by name: docs\ also holds private notes.
+    @{ From = 'docs\mods.md';                  To = 'docs\mods.md' },
+    @{ From = 'docs\guerrilla-world.md';       To = 'docs\guerrilla-world.md' },
     @{ From = 'docs\editor-guide.md';          To = 'docs\editor-guide.md' },
     @{ From = 'docs\how-it-works.md';          To = 'docs\how-it-works.md' },
     @{ From = 'docs\editor-roadmap.md';        To = 'docs\editor-roadmap.md' },
