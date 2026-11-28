@@ -181,6 +181,13 @@ public static class GuerrillaPlayerAnimations
     static readonly string[] ThrowActions =
         ["throw item", "place item", "plant bomb", "move throw forward", "move throw back", "move throw left", "move throw right", "grenade throw"];
 
+    /// <summary>
+    /// The player's own one-off actions the campaign plays (guerrilla_people's GuerrillaPeople_PlayerAction): Guerrilla's
+    /// house arrest frees a hostage with "free prisoner" (its group Default, plyr_frprsnr; the action node type Player
+    /// Free Hostage). Armageddon's player asks for none of them, so without them here the action finds no animation.
+    /// </summary>
+    static readonly string[] CampaignActions = ["free prisoner"];
+
     static readonly Dictionary<string, string[]> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
         ["fire"] = ["stand fire"],
@@ -821,7 +828,7 @@ public static class GuerrillaPlayerAnimations
         return AnimationWriter.Write(animation.AsSpan(0, 0x30), source.Frames, keep, tracks, root);
     }
 
-    /// <summary>The names Armageddon's player asks for: its blend tree's (new_pc.blend_treex, the tree "player"), every one Darius's set has, states and actions, and its throw's (<see cref="ThrowActions"/>).</summary>
+    /// <summary>The names Armageddon's player asks for: its blend tree's (new_pc.blend_treex, the tree "player"), every one Darius's set has, states and actions, its throw's (<see cref="ThrowActions"/>) and the campaign's (<see cref="CampaignActions"/>).</summary>
     static (List<string> States, List<string> Actions) Asked(Packfile gameTables, XtblFile dariusSet)
     {
         var states = new List<string>();
@@ -843,6 +850,7 @@ public static class GuerrillaPlayerAnimations
             foreach (var a in Descendants(skeletonSet, "Action")) Add(actions, a.ValueOf("ID"));
         }
         foreach (string thrown in ThrowActions) Add(actions, thrown);
+        foreach (string action in CampaignActions) Add(actions, action);
         return (states, actions);
     }
 

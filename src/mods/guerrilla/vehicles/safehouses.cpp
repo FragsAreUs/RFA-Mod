@@ -239,3 +239,14 @@ void SafehousesFrame() {
 }
 
 }  // namespace gv
+
+// For guerrilla_campaign's script words safehouse_enable / _disable / _activity_enable / _activity_disable /
+// _disable_until_stream (raid je_rd_04's, the missions' later): a safehouse (its object's handle) enabled or not. A
+// disabled one isn't a safehouse to the player (its area isn't his, its vehicles aren't refilled).
+void GuerrillaVehicles_SetSafehouseEnabled(unsigned long handle, int enabled) {
+    for (gv::House& house : gv::g_houses)
+        if (strtoul(house.handle.c_str(), nullptr, 16) == handle && house.enabled != (enabled != 0)) {
+            house.enabled = enabled != 0;
+            rfa::LogDetail("Safehouses: %s %s by a script", house.name.c_str(), house.enabled ? "enabled" : "disabled");
+        }
+}

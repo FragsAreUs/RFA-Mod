@@ -76,6 +76,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "voices/voices_api.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -115,6 +116,8 @@ struct Definition {
     BaseData baseData;  // its activity.xtbl row (base_activity_data); its layers left out: each holds only the route, which
                         // convoys.txt already has (built from the same files), so no layer set is loaded for a convoy
     bool hasBaseData = false;
+    // Radio_Lines: each field (Start_F, Captured_Vehicle, Destroyed_Vehicle_Res_M, ...) and its voice line.
+    std::vector<std::pair<std::string, std::string>> radio;
 };
 std::vector<Definition> g_definitions;
 
@@ -158,6 +161,9 @@ void Load() {
         def.capture = _stricmp(type.c_str(), "Capture") == 0;
         def.mission = _stricmp(type.c_str(), "Mission") == 0;
         def.difficulty = row.Int("difficulty", 1);
+        if (const tables::Element* radio = row.Child("Radio_Lines"))
+            for (const tables::Element& field : radio->children)
+                if (!field.text.empty()) def.radio.emplace_back(field.name, field.text);
         if (const tables::Element* tod = row.Child("tod_info")) {
             def.startHour = tod->Int("spawn_start_time", 0);
             def.endHour = tod->Int("spawn_end_time", 0);
@@ -210,7 +216,9 @@ float Distance(const Vector& a, const Vector& b) {
     return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 
-// The convoy's radio lines (play_radio_line 0x7576D0: each once a run), logged until the campaign's voices.
+// The convoy's radio lines (play_radio_line 0x7576D0: each once a run), through guerrilla_voices' radio (step 12c):
+// the start by OFFCAM with the convoy's icon, escaping and delivered by ACTIVE, captured and destroyed by Mason (PCM01)
+// with ACTIVE's reply 500 ms after, fail and the halfway line by OFFCAM.
 enum Line { kStartLine, kCapturedLine, kCapturedResponse, kDestroyedLine, kDestroyedResponse, kDeliveredLine, kEscapingLine, kFailLine, kDistance50Line, kLines };
 const char* const kLineTags[kLines] = {"Start", "Captured_Vehicle", "Captured_Vehicle_Res", "Destroyed_Vehicle", "Destroyed_Vehicle_Res",
                                        "Delivered_Vehicle", "Escaping_Vehicle", "Fail", "Distance_50"};
@@ -311,8 +319,25 @@ public:
         return true;
     }
 
-    // hud_ui_missions_get_activity_convoy_info (0x896790): the corner panel while RUNNING.
+    // For guerrilla_hud: the corner panel while RUNNING, and the stamp for 6 s after the run
+    // (hud_ui_missions_process_activity_status 0x895C40: COMPLETE, or FAILED), over the panel as it was at the end.
     bool Fill(Screen& screen) const {
+        if (end_ && end_->def && state_ == State::Running) return Panel(screen);
+        const int now = GameTime();
+        if (stampEndsAt_ <= now || stampEndsAt_ - now > kResultStampMs) return false;
+        screen = stampPanel_;
+        if (stampWon_) {
+            screen.success = true;
+            screen.result = "MISS_COMPLETE_MALE";
+        } else {
+            screen.failure = "MISS_FAILED";
+        }
+        screen.elapsedMs = stampEndsAt_ - now;  // the stamp's time left
+        return true;
+    }
+
+    // hud_ui_missions_get_activity_convoy_info (0x896790): the corner panel while RUNNING.
+    bool Panel(Screen& screen) const {
         if (!end_ || !end_->def || state_ != State::Running) return false;
         const bool capture = Capture(), inTarget = PlayerInTarget();
         screen.mode = Convoy;
@@ -374,6 +399,7 @@ public:
         Load();
         ReadProgress();
         level_ = 1;
+        stampEndsAt_ = -1;
         const int wait = (std::max)(0, rfa::IniInt(L"GuerrillaVehicles", L"ConvoyWaitAfterLoad", 600)) * 1000;
         for (EndPoint& end : g_ends) end.restsUntil = GameTime() + wait;
     }
@@ -465,6 +491,7 @@ protected:
 
     void RecordVictory(const Rewards& rewards) override {
         if (victoryRecorded_) return;
+        KeepStamp(true);
         messages::Tip("Guerrilla_Action_Complete", 4000);
         GuerrillaHud_RemovePlayerMarker();  // remove_player_marker
         if (end_) {
@@ -561,8 +588,21 @@ private:
 
     void Lose(const char* why) {
         rfa::LogDetail("Convoy %s: lost (%s)", Name(), why);
+        KeepStamp(false);
         RecordLoss();
         End();
+    }
+
+    // The run's end (victory or loss): the panel as it is now, kept under the stamp.
+    void KeepStamp(bool won) {
+        stampPanel_ = {};
+        if (!Panel(stampPanel_)) {  // (not running: the title alone)
+            stampPanel_.mode = Convoy;
+            stampPanel_.screen = 2;
+            stampPanel_.title = "ACT_CONVOY";
+        }
+        stampWon_ = won;
+        stampEndsAt_ = GameTime() + kResultStampMs;
     }
 
     void FrameCapture(int now) {
@@ -657,20 +697,56 @@ private:
         }
     }
 
+    // The row's line for a tag: with the convoy's _F / _M where the row has one, else the tag itself; "" none.
+    std::string RowLine(Line line) const {
+        if (!end_ || !end_->def) return std::string();
+        const std::string tag = kLineTags[line], gendered = tag + (female_ ? "_F" : "_M");
+        for (const std::string& name : {gendered, tag})
+            for (const auto& [field, voice] : end_->def->radio)
+                if (_stricmp(field.c_str(), name.c_str()) == 0) return voice;
+        return std::string();
+    }
+
     void Play(Line line) {
         if (played_ & (1u << line)) return;
         played_ |= 1u << line;
-        rfa::LogDetail("Convoy %s: radio line %s%s (not played: the campaign's voices come later)", Name(), kLineTags[line],
-                       line == kStartLine || line == kCapturedResponse || line == kDestroyedResponse || line == kEscapingLine || line == kFailLine ||
-                               line == kDistance50Line || line == kDeliveredLine
-                           ? (female_ ? "_F" : "_M")
-                           : "");
+        const std::string voice = RowLine(line);
+        if (voice.empty()) {
+            rfa::LogDetail("Convoy %s: radio line %s: none in its row", Name(), kLineTags[line]);
+            return;
+        }
+        int id = 0;
+        switch (line) {
+        case kStartLine:
+            id = GuerrillaVoices_Radio(voice.c_str(), "OFFCAM", end_->def->capture ? kCapturePicture : kConvoyPicture);
+            break;
+        case kCapturedResponse:
+            id = GuerrillaVoices_RadioAfter(voice.c_str(), "ACTIVE", radioIds_[kCapturedLine], 500);
+            break;
+        case kDestroyedResponse:
+            id = GuerrillaVoices_RadioAfter(voice.c_str(), "ACTIVE", radioIds_[kDestroyedLine], 500);
+            break;
+        case kCapturedLine:
+        case kDestroyedLine:
+            id = GuerrillaVoices_Radio(voice.c_str(), "PCM01", nullptr);
+            break;
+        case kEscapingLine:
+        case kDeliveredLine:
+            id = GuerrillaVoices_Radio(voice.c_str(), "ACTIVE", nullptr);
+            break;
+        default:  // fail, halfway
+            id = GuerrillaVoices_Radio(voice.c_str(), "OFFCAM", nullptr);
+            break;
+        }
+        radioIds_[line] = id;
+        rfa::LogDetail("Convoy %s: radio line %s (%s)%s", Name(), kLineTags[line], voice.c_str(), id ? "" : ": not queued (the voices part off or the line unknown)");
     }
 
     EndPoint* end_ = nullptr;
     int level_ = 1;          // activity_level (0x2245640)
     bool female_ = false;    // responses_are_female
     unsigned played_ = 0;    // radio_line_flags
+    int radioIds_[kLines] = {};  // each line's radio message (for its reply)
     bool capturedLines_ = false;
     int winAt_ = -1, doneAt_ = -1;  // victory_timer, and the end after it
     int stoppedSince_ = -1;
@@ -680,6 +756,10 @@ private:
     bool target_[kMostMembers] = {};
     GuerrillaVehiclesConvoyState convoy_{};
     Member members_[kMostMembers]{};
+    // The stamp after a run (kept past its end): the panel at the end, won or lost, until when.
+    Screen stampPanel_{};
+    bool stampWon_ = false;
+    int stampEndsAt_ = -1;
 };
 
 ConvoyActivity* g_convoy = nullptr;

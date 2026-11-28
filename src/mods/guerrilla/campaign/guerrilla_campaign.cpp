@@ -54,6 +54,9 @@
 #include "activities.h"
 #include "alert_sources.h"
 #include "restricted_areas.h"
+#include "roadblocks.h"
+#include "vehicle_rails.h"
+#include "marauder_raids.h"
 #include "undercover.h"
 #include "friendly_fire.h"
 #include "kill_regions.h"
@@ -112,6 +115,8 @@ void __cdecl ScriptFrame() {
         liberation::Enter();
         alert_sources::Enter();
         restricted_areas::Enter();
+        roadblocks::LevelInit();
+        marauder_raids::LevelInit();
         friendly_fire::Enter();
         kill_regions::Enter();
         stealth::Enter();
@@ -141,6 +146,8 @@ void __cdecl ScriptFrame() {
         alert_orders::Frame();
         reinforcements::Frame();
         attack_squads::Frame();
+        roadblocks::Frame();
+        marauder_raids::Frame();
         liberation::Update(seconds);
         if (g_activities) activities::Update(seconds);
     }
@@ -219,6 +226,9 @@ void guerrilla_campaign::Init() {
     liberation::Init();
     difficulty::Init();
     restricted_areas::Init();
+    roadblocks::Init();
+    marauder_raids::Init();
+    rails::Init();
     friendly_fire::Init();  // before undercover's, whose wrap asks it
     undercover::Init();
     kill_regions::Init();

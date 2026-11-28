@@ -24,6 +24,23 @@ void GuerrillaVehicles_Release(unsigned long vehicleHandle);
 // For guerrilla_campaign's natural spawner: the player is inside an enabled safehouse's area (safehouse_contains_player).
 bool GuerrillaVehicles_PlayerInSafehouse();
 
+// For guerrilla_campaign's vehicle rails (riders.cpp): the rail's vehicle (0xFFFFFFFF none), which the player gets
+// into at its gun's seat (Guerrilla's player_use_vehicle) and in which his seat change is off; and a vehicle's gun seat
+// (its first turret mount's seat, -1 none).
+void GuerrillaVehicles_SetRailVehicle(unsigned long vehicleHandle);
+int GuerrillaVehicles_GunSeat(unsigned long vehicleHandle);
+
+// For guerrilla_campaign's script words (safehouses.cpp): a safehouse (its object's handle) enabled (1) or disabled.
+void GuerrillaVehicles_SetSafehouseEnabled(unsigned long handle, int enabled);
+
+// For guerrilla_campaign's riding shotgun (riders.cpp): while a text is set, the exit key in the rail's car asks it first
+// (Armageddon's popup, YES / NO; MENU_RS_CANCEL_MESSAGE's words), and only a yes gets the player out; null or "" off
+// (an open question closed).
+void GuerrillaVehicles_SetRailExitQuestion(const char* text);
+
+// For guerrilla_campaign's script word npc_set_ambient_vehicles_disabled (traffic.cpp): no new traffic car while set.
+void GuerrillaVehicles_SetAmbientVehiclesDisabled(bool disabled);
+
 // For guerrilla_campaign's convoy activity (convoy.cpp, Guerrilla's activity_convoy_data), which watches and steers
 // Guerrilla's object_convoy (convoys.cpp). While the campaign runs the convoys (GuerrillaCampaign_RunsConvoys), only
 // these start one.

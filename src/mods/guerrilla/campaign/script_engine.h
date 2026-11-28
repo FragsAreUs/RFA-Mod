@@ -173,6 +173,17 @@ using ListenerFn = int(__cdecl*)(const GameEvent* event, void* notify);
 void* Listen(int eventType, ListenerFn callback, void* data);
 void StopListening(void* listener);
 
+// Guerrilla's managed script groups (an activity's or mission's <managed> group in its .scriptx). Armageddon reads
+// them (script_load 0x9164C0: a <managed> element's scripts are made in the script pool's list 2, its group's handle
+// at +0x20, managed_script_get_handle 0x913830 by name) but has no script_activate_managed_group (RM 0xB3F820) or
+// script_terminate_managed_group (RM 0xB3BB10): its script frame (0x916AB0) runs list 0 only, so a group never runs.
+// Load reads a script file (as the console's "scriptx"); Activate moves a group's waiting scripts to list 0 (Guerrilla
+// copies them, keeping the group's: here each run loads its file again); Terminate frees every script of the group in
+// lists 0, 1 and 2 (script_free_script 0x915990). Each returns how many scripts it did, -1 for a group not known.
+bool LoadFile(const char* file);
+int ActivateGroup(const char* group);
+int TerminateGroup(const char* group);
+
 // Game handles of the kinds Armageddon's script reader doesn't know: the mod reads them itself.
 // Each kind's lookup turns a name from a script into its value (kNoHandle if unknown).
 using HandleLookup = unsigned (*)(const char* name);

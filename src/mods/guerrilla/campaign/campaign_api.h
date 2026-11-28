@@ -42,6 +42,8 @@ struct GuerrillaCampaignActivity {
                              // its target ("%.0f"), "" for others
     const char* count;       // running: a convoy's vehicles left, of all ("%02d/%02d"), "" for others
     const char* strength;    // running: a capture convoy's target's health ("%.0f%%"), "" for others
+    const char* hostage[3];  // running: a house arrest's hostages' states ("%d": 0 tied, 1 freed, 2 rescued, 3 dead, 4 in
+                             // the player's vehicle, 5 hurt; -1 none), "" for others
 };
 
 // The running activity's screen: 1 and *info filled in, or 0 (*info all 0) when none is up.
@@ -83,7 +85,8 @@ struct GuerrillaCampaignMapRing {
 };
 
 // The rings on the minimap's ground now (render_regions): demolitions master's play area, green (50, 200, 50, 80),
-// red (200, 50, 50, 255) while the 5 s back into it are counting, and its target. How many were written.
+// red (200, 50, 50, 255) while the 5 s back into it are counting, and its target; a courier's chase ring and the
+// dark ring round his dropped case. How many were written.
 int GuerrillaCampaign_MapRings(GuerrillaCampaignMapRing* rings, int most);
 
 // One of the campaign's map icons for this frame: what Guerrilla's activities gave its cartographer each frame
@@ -99,7 +102,8 @@ struct GuerrillaCampaignIcon {
 };
 
 // The campaign's map icons now: a running Transporter's end point (render_icons RM 0x7977F0: element 31
-// MAP_ELEMENT_GUERILLA_EXP_END_POINT, sticky, teal 0, 0x77, 0x77). How many were written.
+// MAP_ELEMENT_GUERILLA_EXP_END_POINT, sticky, teal 0, 0x77, 0x77), a convoy's, a courier's and his dropped case's.
+// How many were written.
 int GuerrillaCampaign_MapIcons(GuerrillaCampaignIcon* icons, int most);
 
 // The convoy's route on the maps (cartographer::render_convoy_routes RM 0x870940): its points, x and z in pairs into

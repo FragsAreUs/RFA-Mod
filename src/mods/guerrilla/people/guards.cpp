@@ -20,17 +20,23 @@
 //   AI has it, and the human's path query (HumanPath, guerrilla_people.cpp) gives it ways only to its post's guard
 //   nodes, so it fights from its post; 5 s after the fight it walks back to its node;
 // - a squad sent out from its post (GuerrillaPeople_ReleaseLeash) leaves its nodes for good.
+// Posts made at run time (GuerrillaPeople_AddGuardPost: a roadblock's guard nodes, Guerrilla's place_guard_nodes RM
+// 0xA3DAA0, 1.5 m behind each barricade) are kept by a key of the maker's, and their squads named by their handle
+// (GuerrillaPeople_GuardPostSquad: a squad the campaign made has no spawn node), found by the AI's squad (+0x7D4).
 // Not here yet: Guerrilla's scan between angle_left and angle_right (do_guard_idle_action_scan RM 0x660CD0, the head's
 // look-at), its turns to the node's other facings every 10-15 s (guard_at_post_action, human_move_turn_to_target), its
 // idle animations (do_guard_idle_action_animate RM 0x5EAC20), and its moves to other nodes of its group after a while.
 
 #define RFA_MOD_NAME "guerrilla_people"
 #include "rfa_mod.h"
+#include "rfa_guerrilla.h"
 #include "guards.h"
+#include "people_api.h"
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -67,6 +73,7 @@ struct GuardNode { V3 at{}; float fx = 0, fz = 1, left = 45, right = 45; int gro
 struct Post { std::vector<GuardNode> nodes; };
 std::unordered_map<DWORD, Post> g_posts;        // by the box's handle as placed
 std::unordered_map<DWORD, DWORD> g_postOfNode;  // a squad node's handle → its post's box (from the node-spawn hook)
+std::unordered_map<DWORD, DWORD> g_postOfSquad; // a squad's handle → its post (GuerrillaPeople_GuardPostSquad: run-time posts)
 std::unordered_set<DWORD> g_released;           // squads sent out from their posts
 enum Phase { kGoing, kAtPost, kFighting, kNoWay };
 struct Guard { DWORD box = kNone; int node = -1; Phase phase = kGoing; int until = 0; };
@@ -253,13 +260,16 @@ void GuardsFrame(bool ours) {
         for (int i = 0; i < people; ++i) {
             BYTE* human = NpcAt(kWorld, nullptr, i);
             if (!human || GoneOrDead(human)) continue;
-            auto post = g_postOfNode.find(*reinterpret_cast<const DWORD*>(human + kHumanSpawnNode));
-            if (post == g_postOfNode.end()) continue;
             const BYTE* ai = *reinterpret_cast<BYTE**>(human + kNpcAi);
-            if (ai && g_released.count(*reinterpret_cast<const DWORD*>(ai + kAiSquad))) continue;  // sent out: the game's
+            const DWORD squad = ai ? *reinterpret_cast<const DWORD*>(ai + kAiSquad) : kNone;
+            DWORD box = kNone;
+            if (auto post = g_postOfNode.find(*reinterpret_cast<const DWORD*>(human + kHumanSpawnNode)); post != g_postOfNode.end()) box = post->second;
+            else if (auto made = g_postOfSquad.find(squad); made != g_postOfSquad.end()) box = made->second;
+            if (box == kNone) continue;
+            if (g_released.count(squad)) continue;  // sent out: the game's
             const DWORD handle = HandleOf(human);
             about.insert(handle);
-            if (!g_guards.count(handle)) g_guards[handle].box = post->second;
+            if (!g_guards.count(handle)) g_guards[handle].box = box;
         }
         for (auto it = g_guards.begin(); it != g_guards.end();) {
             if (about.count(it->first)) {
@@ -284,4 +294,45 @@ void GuardsFrame(bool ours) {
                      static_cast<int>(g_guards.size()), atPost, fighting, g_squads, g_taken, g_arrived, g_fights, g_noWay, g_noNode, g_refused);
         }
     }
+}
+
+// ---- Posts made at run time (people_api.h)
+
+void GuerrillaPeople_AddGuardPost(unsigned long key, const float* nodes, int count) {
+    if (!guerrilla_people::Running() || !nodes || count <= 0) return;
+    Post& p = g_posts[key];
+    p.nodes.clear();
+    for (int i = 0; i < count; ++i) {
+        const float* f = nodes + i * 8;
+        GuardNode n;
+        n.at = V3{f[0], f[1], f[2]};
+        n.fx = f[3];
+        n.fz = f[4];
+        n.left = f[5];
+        n.right = f[6];
+        n.group = static_cast<int>(f[7]);
+        p.nodes.push_back(n);
+    }
+    RFA_LOG_DETAIL_FIRST(32, "Guards: a post made at run time (0x%08lX, %d guard nodes)", key, count);
+}
+
+void GuerrillaPeople_GuardPostSquad(unsigned long squad, unsigned long key) {
+    if (!guerrilla_people::Running() || !g_posts.count(key)) return;
+    g_postOfSquad[squad] = key;
+    g_released.erase(squad);
+    ++g_squads;
+}
+
+void GuerrillaPeople_RemoveGuardPost(unsigned long key) {
+    if (!guerrilla_people::Running()) return;
+    for (auto it = g_guards.begin(); it != g_guards.end();) {
+        if (it->second.box != key) {
+            ++it;
+            continue;
+        }
+        Free(it->first, it->second);
+        it = g_guards.erase(it);
+    }
+    for (auto it = g_postOfSquad.begin(); it != g_postOfSquad.end();) it = it->second == key ? g_postOfSquad.erase(it) : std::next(it);
+    g_posts.erase(key);
 }

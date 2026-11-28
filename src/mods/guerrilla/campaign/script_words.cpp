@@ -12,6 +12,9 @@
 #include "activity_base.h"
 #include "handle_kinds.h"
 #include "liberation.h"
+#include "roadblocks.h"
+#include "vehicle_rails.h"
+#include "vehicles/vehicles_api.h"
 
 namespace campaign::words {
 namespace {
@@ -70,8 +73,8 @@ int __cdecl RaidComplete(const EventData* e, Args args) {  // (raid, winning tea
     if (!IsModEvent(e, EventRaidComplete)) return kEventIgnored;
     return Matches(AsObject(args[0]) == e->values[0] && AsHandle(args[1]) == e->values[1]);
 }
-// (raid, team, new state). Guerrilla also takes raid nodes linked to the script's
-// (activity_raid_nodes_are_relatives); until raids are ported, the same node.
+// (raid, team, new state): the same node (Guerrilla also takes raid nodes linked to the script's,
+// activity_raid_nodes_are_relatives: not yet).
 int __cdecl RaidStatusChange(const EventData* e, Args args) {
     if (!IsModEvent(e, EventRaidStatusChange)) return kEventIgnored;
     return Matches(AsObject(args[0]) == e->values[0] && AsHandle(args[1]) == e->values[1] && AsHandle(args[2]) == e->values[2]);
@@ -171,6 +174,48 @@ void __cdecl SetMarauderProgression(Args args) { liberation::SetMarauderProgress
 
 // Activities.
 void __cdecl ActivityIsActive(Variant& value, Variant&, Args) { value.number = Flag(activities::AnyRunning()); }
+// The courier's (courier.cpp): get_active_courier_squad_handle (0xB206A0), courier_escape (0xB219F0),
+// courier_exit_and_defend (0xB29BA0).
+void __cdecl GetActiveCourierSquadHandle(Variant& value, Variant&, Args) { value.object = activities::CourierSquadHandle(); }
+void __cdecl CourierEscapeWord(Args) { activities::CourierEscape(); }
+void __cdecl CourierExitAndDefendWord(Args args) { activities::CourierExitAndDefend(AsObject(args[0])); }
+// spawn_roadblock (RM 0xB21940 → roadblock_spawn 0xABA9A0) and break_or_rejoin_road (RM 0xB2C5D0): roadblocks.cpp.
+void __cdecl SpawnRoadblockWord(Args args) { roadblocks::Spawn(AsObject(args[0])); }
+void __cdecl BreakOrRejoinRoadWord(Args args) { roadblocks::BreakOrRejoinRoad(AsObject(args[0]), AsBool(args[1])); }
+// Riding shotgun's and the vehicle rails' (riding_shotgun.cpp, vehicle_rails.cpp): riding_shotgun_start (RM 0xB27E20),
+// vrail_set_spawn_region / vrail_clear_spawn_region (0xB27C20 / 0xB27C70), vrail_chase_vehicle_count (0xB21920),
+// vrail_play_next_story_section (0xB21910), get_vehicle_from_vrail (0xB206C0), vrail_get_patrol_squad (0xB206E0).
+void __cdecl RidingShotgunStartWord(Args args) { activities::RidingShotgunStart(AsObject(args[0])); }
+void SpawnRegionFlags(Args args, bool on) {
+    if (const unsigned* list = AsObjectList(args[0]))
+        for (; *list != kNoObject; ++list) rails::SetSpawnRegion(*list, on);
+}
+void __cdecl VrailSetSpawnRegion(Args args) { SpawnRegionFlags(args, true); }
+void __cdecl VrailClearSpawnRegion(Args args) { SpawnRegionFlags(args, false); }
+void __cdecl VrailChaseVehicleCount(Args args) { activities::VrailChaseVehicleCount(AsInt(args[0])); }
+void __cdecl VrailPlayNextStorySection(Args) { activities::RidingShotgunPlayNextStorySection(); }
+void __cdecl GetVehicleFromVrail(Variant& value, Variant&, Args) { value.object = activities::VrailVehicle(); }
+void __cdecl VrailGetPatrolSquad(Variant& value, Variant&, Args) { value.object = activities::VrailPatrolSquad(); }
+// objective_highlight_add_list / objective_highlight_remove_list, as Armageddon's own (0x91CAE0 / 0x91CB90) and
+// Guerrilla's (RM 0xB3CEE0): each listed object there highlighted (objective_highlight_add 0x914C30: the list's number
+// as its purpose, style 0) or no longer. A roadblock node in the list (riding shotgun je_rs_03's and je_rs_06's: an
+// object in Guerrilla's world, not in ours) stands for its block's centre barricade (roadblocks::HighlightObject).
+auto const HighlightAdd = reinterpret_cast<void(__cdecl*)(unsigned handle, int purpose, int style)>(0x914C30);
+auto const HighlightRemove = reinterpret_cast<void(__cdecl*)(unsigned handle)>(0x914D20);
+void __cdecl ObjectiveHighlightAddList(Args args) {
+    const int purpose = AsInt(args[1]);
+    if (const unsigned* list = AsObjectList(args[0]))
+        for (; *list != kNoObject; ++list) {
+            const unsigned object = roadblocks::HighlightObject(*list);
+            if (ObjectFromHandle(object)) HighlightAdd(object, purpose, 0);
+        }
+}
+void __cdecl ObjectiveHighlightRemoveList(Args args) {
+    if (const unsigned* list = AsObjectList(args[0]))
+        for (; *list != kNoObject; ++list) HighlightRemove(roadblocks::HighlightObject(*list));
+}
+// npc_set_ambient_vehicles_disabled (empty in Armageddon): guerrilla_vehicles' traffic switch (riding shotgun je_rs_06's).
+void __cdecl NpcSetAmbientVehiclesDisabled(Args args) { GuerrillaVehicles_SetAmbientVehiclesDisabled(AsBool(args[0])); }
 void __cdecl ActivitySetSpawn(Args args) {
     if (AsBool(args[0]))
         activities::Reinstate(activities::ByScript, false);
@@ -183,8 +228,27 @@ void __cdecl ActivityDisableDiversions(Args args) {
     else
         activities::Reinstate(activities::ByScript, true);
 }
-// (Guerrilla also starts a raid when the node is a raid node: not ported until raids are.)
-void __cdecl ActivitySpawn(Args) { activities::Reinstate(activities::ByScript, false); }
+// activity_spawn (RM 0xB27BD0): the scripts' offers back on; a raid node: that raid started (start_raid).
+void __cdecl ActivitySpawn(Args args) {
+    activities::Reinstate(activities::ByScript, false);
+    activities::RaidStart(AsObject(args[0]));
+}
+// The raids' (raids.cpp): raid_register_object (RM 0xB21890), set_raid_regions (0xB21970), start_raid (0xB27E60),
+// release_squad_to_manager (0xB219D0: activity_release_squad, the squad offered to the running activities).
+void __cdecl RaidRegisterObjectWord(Args args) { activities::RaidRegisterObject(AsObject(args[0]), AsObjectList(args[1])); }
+void __cdecl SetRaidRegionsWord(Args args) {
+    activities::RaidSetRegions(AsObject(args[0]), AsBool(args[1]), AsObject(args[2]), AsObject(args[3]), AsObject(args[4]));
+}
+void __cdecl StartRaidWord(Args args) { activities::RaidStart(AsObject(args[0])); }
+void __cdecl ReleaseSquadToManagerWord(Args args) { activities::RaidAcceptSquad(AsObject(args[0])); }
+// The safehouses' (empty in Armageddon; guerrilla_vehicles' safehouses.cpp): enabled or disabled, as a whole or for
+// activities (raid je_rd_04's), or until its zone streams again (here: until a script enables it).
+void SafehousesEnabled(Args args, int enabled) {
+    if (const unsigned* list = AsObjectList(args[0]))
+        for (; *list != kNoObject; ++list) GuerrillaVehicles_SetSafehouseEnabled(*list, enabled);
+}
+void __cdecl SafehouseEnableWord(Args args) { SafehousesEnabled(args, 1); }
+void __cdecl SafehouseDisableWord(Args args) { SafehousesEnabled(args, 0); }
 
 // ---- Continuous attacks (continuous_attack.cpp; Guerrilla's Action_callback_continuous_attack_* RM 0xB22510...)
 
@@ -219,16 +283,16 @@ const Word kWords[] = {
     {Kind::Action, "continuous_support_end", {{ObjectList}, 1}, Void, nullptr},
     {Kind::Action, "continuous_support_start", {{ObjectList, Number}, 2}, Void, nullptr},
     {Kind::Action, "continuous_support_update", {{ObjectList, Object, Number}, 3}, Void, nullptr},
-    {Kind::Action, "courier_escape", {{}, 0}, Void, nullptr},
-    {Kind::Action, "courier_exit_and_defend", {{Object}, 1}, Void, nullptr},
+    {Kind::Action, "courier_escape", {{}, 0}, Void, Callback(&CourierEscapeWord)},
+    {Kind::Action, "courier_exit_and_defend", {{Object}, 1}, Void, Callback(&CourierExitAndDefendWord)},
     {Kind::Action, "drive_to_location_ca", {{Object, Bool}, 2}, Void, nullptr},
-    {Kind::Action, "riding_shotgun_start", {{Object}, 1}, Void, nullptr},
+    {Kind::Action, "riding_shotgun_start", {{Object}, 1}, Void, Callback(&RidingShotgunStartWord)},
     {Kind::Action, "spawn_courier", {{Object}, 1}, Void, nullptr},
     {Kind::Event, "activity_status_change", {{Object, Handle}, 2}, Void, Callback(&ActivityStatusChange)},
     {Kind::Event, "continuous_attack_num_squads_reached_end", {{Number}, 1}, Void, Callback(&ContinuousAttackNumSquadsReachedEnd)},
     {Kind::Event, "ha_defender_change", {{Object, Number}, 2}, Void, Callback(&HaDefenderChange)},
     {Kind::Function, "activity_is_active", {{}, 0}, Bool, Callback(&ActivityIsActive)},
-    {Kind::Function, "get_active_courier_squad_handle", {{}, 0}, Object, nullptr},
+    {Kind::Function, "get_active_courier_squad_handle", {{}, 0}, Object, Callback(&GetActiveCourierSquadHandle)},
     // ---- Alert level
     {Kind::Function, "get_alert_level", {{}, 0}, Number, Callback(&GetAlertLevel)},  // Armageddon's reads its own alert
     {Kind::Function, "get_alert_value", {{}, 0}, Number, Callback(&GetAlertValue)},  // Armageddon's reads its own alert
@@ -270,9 +334,9 @@ const Word kWords[] = {
     {Kind::Function, "player_has_purchased_nano_forge", {{}, 0}, Bool, nullptr},
     {Kind::Function, "player_has_radiation_upgrade", {{}, 0}, Bool, nullptr},
     // ---- Raids
-    {Kind::Action, "raid_register_object", {{Object, ObjectList}, 2}, Void, nullptr},
-    {Kind::Action, "set_raid_regions", {{Object, Bool, Object, Object, Object}, 5}, Void, nullptr},
-    {Kind::Action, "start_raid", {{Object}, 1}, Void, nullptr},
+    {Kind::Action, "raid_register_object", {{Object, ObjectList}, 2}, Void, Callback(&RaidRegisterObjectWord)},
+    {Kind::Action, "set_raid_regions", {{Object, Bool, Object, Object, Object}, 5}, Void, Callback(&SetRaidRegionsWord)},
+    {Kind::Action, "start_raid", {{Object}, 1}, Void, Callback(&StartRaidWord)},
     {Kind::Event, "raid_complete", {{Object, Handle}, 2}, Void, Callback(&RaidComplete)},
     {Kind::Event, "raid_status_change", {{Object, Handle, Handle}, 3}, Void, Callback(&RaidStatusChange)},
     // ---- Convoys
@@ -298,7 +362,10 @@ const Word kWords[] = {
     {Kind::Action, "air_bomb_stop_type", {{Handle}, 1}, Void, nullptr},
     {Kind::Function, "air_bomb_running", {{Handle}, 1}, Bool, nullptr},
     // ---- Roadblocks
-    {Kind::Action, "spawn_roadblock", {{Object}, 1}, Void, nullptr},
+    {Kind::Action, "spawn_roadblock", {{Object}, 1}, Void, Callback(&SpawnRoadblockWord)},
+    {Kind::Action, "objective_highlight_add_list", {{ObjectList, Number}, 2}, Void, Callback(&ObjectiveHighlightAddList)},  // Armageddon's, with roadblock nodes
+    {Kind::Action, "objective_highlight_remove_list", {{ObjectList}, 1}, Void, Callback(&ObjectiveHighlightRemoveList)},
+    {Kind::Action, "break_or_rejoin_road", {{Object, Bool}, 2}, Void, Callback(&BreakOrRejoinRoadWord)},
     // ---- Guerrilla reinforcements and the player's squad
     {Kind::Action, "disable_guerrilla_reinforcement", {{Bool}, 1}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "guerrilla_squad_despawn", {{Object, Bool}, 2}, Void, nullptr},  // empty in Armageddon
@@ -313,13 +380,13 @@ const Word kWords[] = {
     {Kind::Action, "start_mission_vrail", {{Handle, Object, Object}, 3}, Void, nullptr},
     {Kind::Action, "start_mission_vrail_manual", {{Handle, Object, Object, Object}, 4}, Void, nullptr},
     {Kind::Action, "start_vrail", {{Handle, Object, Object}, 3}, Void, nullptr},
-    {Kind::Action, "vrail_chase_vehicle_count", {{Number}, 1}, Void, nullptr},
-    {Kind::Action, "vrail_clear_spawn_region", {{ObjectList}, 1}, Void, nullptr},
-    {Kind::Action, "vrail_play_next_story_section", {{}, 0}, Void, nullptr},
-    {Kind::Action, "vrail_set_spawn_region", {{ObjectList}, 1}, Void, nullptr},
+    {Kind::Action, "vrail_chase_vehicle_count", {{Number}, 1}, Void, Callback(&VrailChaseVehicleCount)},
+    {Kind::Action, "vrail_clear_spawn_region", {{ObjectList}, 1}, Void, Callback(&VrailClearSpawnRegion)},
+    {Kind::Action, "vrail_play_next_story_section", {{}, 0}, Void, Callback(&VrailPlayNextStorySection)},
+    {Kind::Action, "vrail_set_spawn_region", {{ObjectList}, 1}, Void, Callback(&VrailSetSpawnRegion)},
     {Kind::Event, "mission_vrail_completed", {{}, 0}, Void, Callback(&MissionVrailCompleted)},
-    {Kind::Function, "get_vehicle_from_vrail", {{}, 0}, Object, nullptr},
-    {Kind::Function, "vrail_get_patrol_squad", {{}, 0}, Object, nullptr},
+    {Kind::Function, "get_vehicle_from_vrail", {{}, 0}, Object, Callback(&GetVehicleFromVrail)},
+    {Kind::Function, "vrail_get_patrol_squad", {{}, 0}, Object, Callback(&VrailGetPatrolSquad)},
     // ---- Satellite camera
     {Kind::Action, "satellite_camera_max_range", {{Number}, 1}, Void, nullptr},
     {Kind::Action, "satellite_camera_position", {{Object, Number, Number, Number, Number}, 5}, Void, nullptr},
@@ -372,12 +439,12 @@ const Word kWords[] = {
     {Kind::Action, "music_set_limited_level", {{Handle}, 1}, Void, nullptr},
     {Kind::Action, "music_set_minimum_level", {{Handle}, 1}, Void, nullptr},
     // ---- Safehouses
-    {Kind::Action, "safehouse_activity_disable", {{ObjectList}, 1}, Void, nullptr},  // empty in Armageddon
-    {Kind::Action, "safehouse_activity_enable", {{ObjectList}, 1}, Void, nullptr},  // empty in Armageddon
+    {Kind::Action, "safehouse_activity_disable", {{ObjectList}, 1}, Void, Callback(&SafehouseDisableWord)},  // empty in Armageddon
+    {Kind::Action, "safehouse_activity_enable", {{ObjectList}, 1}, Void, Callback(&SafehouseEnableWord)},  // empty in Armageddon
     {Kind::Action, "safehouse_despawn_squad", {{Object, String}, 2}, Void, nullptr},  // empty in Armageddon
-    {Kind::Action, "safehouse_disable", {{ObjectList}, 1}, Void, nullptr},  // empty in Armageddon
-    {Kind::Action, "safehouse_disable_until_stream", {{ObjectList}, 1}, Void, nullptr},  // empty in Armageddon
-    {Kind::Action, "safehouse_enable", {{ObjectList}, 1}, Void, nullptr},  // empty in Armageddon
+    {Kind::Action, "safehouse_disable", {{ObjectList}, 1}, Void, Callback(&SafehouseDisableWord)},  // empty in Armageddon
+    {Kind::Action, "safehouse_disable_until_stream", {{ObjectList}, 1}, Void, Callback(&SafehouseDisableWord)},  // empty in Armageddon
+    {Kind::Action, "safehouse_enable", {{ObjectList}, 1}, Void, Callback(&SafehouseEnableWord)},  // empty in Armageddon
     {Kind::Action, "safehouse_set_visible", {{Bool, ObjectList}, 2}, Void, nullptr},  // empty in Armageddon
     // ---- Dialogue and voice
     {Kind::Action, "add_dialogue_line_on_human", {{Handle, Object, Handle, Number}, 4}, Void, nullptr},  // empty in Armageddon
@@ -409,14 +476,14 @@ const Word kWords[] = {
     {Kind::Action, "mission_draft_mode", {{}, 0}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "mission_lock_ped_level", {{Handle, Handle}, 2}, Void, nullptr},
     {Kind::Action, "mission_lock_veh_level", {{Handle, Handle}, 2}, Void, nullptr},
-    {Kind::Action, "npc_set_ambient_vehicles_disabled", {{Bool}, 1}, Void, nullptr},  // empty in Armageddon
+    {Kind::Action, "npc_set_ambient_vehicles_disabled", {{Bool}, 1}, Void, Callback(&NpcSetAmbientVehiclesDisabled)},  // empty in Armageddon
     {Kind::Action, "orders_attack", {{Object, Object}, 2}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "orders_defend", {{Object, Object}, 2}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "orders_fodder", {{Object, Object}, 2}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "orders_patrol", {{Object, Object}, 2}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "orders_terrorize", {{Object, Object}, 2}, Object, nullptr},  // empty in Armageddon
     {Kind::Action, "orders_terrorize_spawn", {{Object}, 1}, Void, nullptr},  // empty in Armageddon
-    {Kind::Action, "release_squad_to_manager", {{Object}, 1}, Void, nullptr},
+    {Kind::Action, "release_squad_to_manager", {{Object}, 1}, Void, Callback(&ReleaseSquadToManagerWord)},
     {Kind::Action, "set_complaint_flag", {{Object}, 1}, Void, nullptr},  // empty in Armageddon
     {Kind::Action, "set_npc_hitpoints", {{Number, ObjectList}, 2}, Void, nullptr},
     {Kind::Action, "spawn_jailed_npc", {{Object}, 1}, Object, nullptr},  // empty in Armageddon

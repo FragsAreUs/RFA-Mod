@@ -376,6 +376,10 @@ private:
 
 }  // namespace
 
+// Riding shotgun's set_ignore_importance on every mover (RM 0xA137F0): get_importance_level gives 0 for all while set.
+bool g_ignoreImportance = false;
+void SetIgnoreImportance(bool ignore) { g_ignoreImportance = ignore; }
+
 float DamageCost(const void* object) {
     if (!object) return 0.0f;
     switch (TypeOf(object)) {
@@ -397,7 +401,7 @@ float DamageCost(const void* object) {
         const float own = OwnValue(mover);
         if (own != -1.0f) return own;
         if (*reinterpret_cast<const unsigned short*>(mover + kMoverTypeFlags) & 1) return cost * 4.0f;  // MOVER_TYPE_FLAG_COMMUNICATIONS
-        switch (ImportanceOf(mover, nullptr)) {
+        switch (g_ignoreImportance ? 0 : ImportanceOf(mover, nullptr)) {
         case 1: return cost * 1.1f;
         case 2: return cost * 1.5f;
         case 3: return cost * 2.0f;

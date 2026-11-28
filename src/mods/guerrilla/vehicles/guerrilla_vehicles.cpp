@@ -827,7 +827,46 @@ void __cdecl MakeVehicleResourcePool() {
 
 BYTE CodeByte(DWORD address) { return *reinterpret_cast<const BYTE*>(address); }
 
+// ---- Room for turrets (step 10; the user, 2026-11-28: "do it as guerrilla does and if limits have to be increased then I
+// give permission")
+//
+// Riding shotgun's je_rs_06 puts its ten roadblocks up at once, as Guerrilla's: 20 gauss turrets and 20 cars with a gun
+// each, with the chasers and a busy world 55-65 of the game's (and Guerrilla's) 66; a turret short makes a car come
+// without its gun. Each turret takes one turret physics object (66 too: "Out of turret physics objects, but there are
+// MAX_TURRETS of them!"). So both 66 -> 128:
+// - turret: its pool's constructor (0x838D00: the set-up 0x71C5D0, 66 x (0x164 + 5) + 5 = 0x5D17 at 0x838D1B, the count
+//   66 at 0x838D2F, the fill 0x838D50) on a buffer of the mod's, and its registration (0xF34660: nine pushes, then
+//   0x4FAD90 on the type's entry 0x21918B0) replaced by the same call with 128;
+// - turret physics: its pool's constructor (0x840120: the set-up 0x907600, 66 x 245 + 5 = 0x3F2F at 0x84013B, the count
+//   66 at 0x84014F, the fill 0x840170) on a buffer of the mod's (not a world object: no registration).
+// Each is checked to be as expected first; else the game keeps its own.
+auto const SetUpTurretPhysicsPool = reinterpret_cast<PoolSetUpFn>(0x907600);
+auto const FillTurretPool = reinterpret_cast<PoolFillFn>(0x838D50);
+auto const FillTurretPhysicsPool = reinterpret_cast<PoolFillFn>(0x840170);
+constexpr DWORD kTurretPoolMake = 0x838D00, kTurretBufferSize = 0x838D1B, kTurretCount = 0x838D2F, kTurretSize = 0x164, kGameTurretBuffer = 0x5D17;
+constexpr DWORD kTurretPhysicsPoolMake = 0x840120, kTurretPhysicsBufferSize = 0x84013B, kTurretPhysicsCount = 0x84014F, kTurretPhysicsSize = 0xF0,
+                kGameTurretPhysicsBuffer = 0x3F2F;
+constexpr int kGameTurrets = 66, kTurrets = 128;
+alignas(16) BYTE g_turretBuffer[PoolBytes(kTurrets, kTurretSize)];
+alignas(16) BYTE g_turretPhysicsBuffer[PoolBytes(kTurrets, kTurretPhysicsSize)];
+
+void* MakePoolOn(void* pool, PoolSetUpFn setUp, BYTE* buffer, DWORD size, PoolFillFn fill, int count) {
+    setUp(pool, nullptr);
+    alignas(16) BYTE mempool[0x60];  // the game's is 0x58 bytes on its stack
+    MempoolMake(mempool, nullptr, buffer, size, reinterpret_cast<const char*>(kPoolName), 1, 0);
+    fill(pool, nullptr, mempool, count);
+    MempoolEnd(mempool, nullptr);
+    return pool;
+}
+void* __fastcall MakeTurretPool(void* pool, void*) { return MakePoolOn(pool, PoolSetUp, g_turretBuffer, sizeof(g_turretBuffer), FillTurretPool, kTurrets); }
+void* __fastcall MakeTurretPhysicsPool(void* pool, void*) {
+    return MakePoolOn(pool, SetUpTurretPhysicsPool, g_turretPhysicsBuffer, sizeof(g_turretPhysicsBuffer), FillTurretPhysicsPool, kTurrets);
+}
+
+void MakeRoomForTurrets();
+
 void MakeRoomForVehiclesInTheWorld() {
+    MakeRoomForTurrets();
     // Each constructor pushes its buffer's size (the game's count × (the object + 5) + alignment) and its count.
     if (rfa::CodeValue(kSpawnNodeBufferSize) == 0x881 && CodeByte(kSpawnNodeCount) == kGameSpawnNodes &&
         rfa::ReplaceFunction(kSpawnNodePoolMake, reinterpret_cast<void*>(&MakeSpawnNodePool)))
@@ -879,6 +918,41 @@ const BYTE kSpawnNodeRegistrationBytes[] = {0x55, 0x8B, 0xEC, 0x68, 0x30, 0xDB, 
                                             0x68, 0x80, 0xDB, 0x7F, 0x00, 0x68, 0x60, 0xDB, 0x7F, 0x00, 0x68, 0xA0, 0x3E, 0x81, 0x00,
                                             0x68, 0x40, 0xDB, 0x7F, 0x00, 0x68, 0x10, 0xDB, 0x7F, 0x00, 0x68, 0x40, 0x0E, 0xFC, 0x00,
                                             0xB9, 0xD0, 0x8C, 0x10, 0x02, 0xE8};
+
+// The turrets' registration (0xF34660), as the game's but for kTurrets (the bytes it books scaled to it).
+constexpr DWORD kTurretRegistration = 0xF34660, kTurretTypeEntry = 0x21918B0, kTurretRegisteredCount = 0xF34669;
+struct PushedValue {
+    DWORD at;
+    DWORD value;
+};
+constexpr PushedValue kTurretPushes[] = {
+    {0xF34664, 0x831D70}, {0xF3466B, 0x5D50}, {0xF34670, 0x831DC0}, {0xF34675, 0x831DA0}, {0xF3467A, 0x6228B0},
+    {0xF3467F, 0x831D80}, {0xF34684, 0x831D50}, {0xF34689, 0xF721D0}, {0xF3468E, kTurretTypeEntry},
+};
+void __cdecl RegisterTurrets() {
+    RegisterType(reinterpret_cast<void*>(kTurretTypeEntry), nullptr, reinterpret_cast<const char*>(0xF721D0), 0x831D50, 0x831D80, 0x6228B0, 0x831DA0,
+                 0x831DC0, 0x5D50 * kTurrets / kGameTurrets, kTurrets, 0x831D70);
+}
+
+void MakeRoomForTurrets() {
+    bool registration = *reinterpret_cast<const BYTE*>(kTurretRegisteredCount) == kGameTurrets;
+    for (const PushedValue& push : kTurretPushes) registration = registration && rfa::CodeValue(push.at) == push.value;
+    // All three or none: the turrets' pool, the world's list of them and their physics objects.
+    if (!registration || rfa::CodeValue(kTurretBufferSize) != kGameTurretBuffer || CodeByte(kTurretCount) != kGameTurrets ||
+        rfa::CodeValue(kTurretPhysicsBufferSize) != kGameTurretPhysicsBuffer || CodeByte(kTurretPhysicsCount) != kGameTurrets) {
+        rfa::Log("Turrets: the pools' constructors or the registration aren't as expected; the game keeps its %d", kGameTurrets);
+        return;
+    }
+    if (!rfa::ReplaceFunction(kTurretPhysicsPoolMake, reinterpret_cast<void*>(&MakeTurretPhysicsPool))) {
+        rfa::Log("Turrets: could not change the game's code; the game keeps its %d", kGameTurrets);
+        return;
+    }
+    if (rfa::ReplaceFunction(kTurretPoolMake, reinterpret_cast<void*>(&MakeTurretPool)) &&
+        rfa::ReplaceFunction(kTurretRegistration, reinterpret_cast<void*>(&RegisterTurrets)))
+        rfa::LogDetail("Turrets: the game holds %d at once (its own %d, Guerrilla's %d), with as many turret physics objects", kTurrets, kGameTurrets,
+                       kGameTurrets);
+    else rfa::Log("Turrets: only part of the raise took (their physics objects %d); the game's turrets stay at %d", kTurrets, kGameTurrets);
+}
 
 // object_vehicle_spawn_node's registration, as the game's (0xF33910) but for kSpawnNodes.
 void __cdecl RegisterSpawnNodeType() {

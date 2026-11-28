@@ -35,6 +35,10 @@ public static class GuerrillaCampaign
         "activity_spawn.xtbl", "activity_timed_delivery.xtbl", "activity_house_arrest.xtbl", "activity_area_defense.xtbl",
         "activity_riding_shotgun.xtbl", "activity_courier_chase.xtbl", "activity_continuous_attack.xtbl", "raid_data.xtbl",
         "activity_tanks_a_lot.xtbl", "activity_mayhem.xtbl", "convoys.xtbl",
+        // The roadblocks the activities spawn (house arrest's, later riding shotgun's and Guerrilla Express's).
+        "roadblock_types.xtbl", "roadblock_formation.xtbl",
+        // Riding shotgun's rails (each row's player vehicle, driver, chase squads) and its story's sections.
+        "vehicle_rail_data.xtbl", "riding_shotgun_story.xtbl",
         // Guerrilla's tweak values: what kills and propaganda do to morale.
         "tweak_table.xtbl",
     ];
@@ -465,7 +469,8 @@ public static class GuerrillaCampaign
     /// polygon (may be empty), in world coordinates (x, z), as object_restricted_area::serialize reads them
     /// (yellow_polygon, warning_polygon: vector2 each, at most 64), with its disabled and allow_ambient_peds
     /// switches. A line each: area, its handle, its zone, disabled (0/1), allow_ambient_peds (0/1), the yellow
-    /// polygon's number of points and its points (x z ...), the warning polygon's the same way.
+    /// polygon's number of points and its points (x z ...), the warning polygon's the same way. Then the house
+    /// arrests' layers' areas, disabled, their zone the row's name (je_ha_05).
     /// </summary>
     static string RestrictedAreas(string guerrillaCache, string campaignFolder)
     {
@@ -491,9 +496,32 @@ public static class GuerrillaCampaign
                           $"{Polygon(yellow)} {Polygon(area.Value("warning_polygon"))}");
                 areas++;
             }
+        // A house arrest's own (its managed layers', activities.vpp_pc): in the world only while its layers are, so
+        // written disabled, with the row's name for their zone; the activity enables them as its layers are made
+        // (activity_initialize: enable_restricted_areas RM 0x798330) and disables them at its end (clean_house).
+        int layerAreas = 0;
+        if (File.Exists(Path.Combine(guerrillaCache, "activities.vpp_pc")))
+        {
+            var activities = Packfile.Open(Path.Combine(guerrillaCache, "activities.vpp_pc"));
+            foreach (var entry in activities.Entries.Where(e => GuerrillaHouseArrest.IsHouseArrest(e.Name) && e.Name.EndsWith(".str2_pc", StringComparison.OrdinalIgnoreCase))
+                                                    .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var inner = activities.OpenContainer(entry);
+                string row = Path.GetFileNameWithoutExtension(entry.Name);
+                foreach (var layer in inner.Entries.Where(e => e.Name.EndsWith(".layer_pc", StringComparison.OrdinalIgnoreCase)))
+                    foreach (var area in GuerrillaZones.LayerObjects(inner.Read(layer)).Where(o => o.ClassHash == areaClass))
+                    {
+                        var yellow = area.Value("yellow_polygon");
+                        if ((yellow?.Length ?? 0) < 24) { empty++; continue; }
+                        lines.Add($"area {area.Handle:X8} {row} 1 {Switch(area.Value("allow_ambient_peds"))} {Polygon(yellow)} {Polygon(area.Value("warning_polygon"))}");
+                        layerAreas++;
+                    }
+            }
+        }
         Directory.CreateDirectory(campaignFolder);
         File.WriteAllLines(Path.Combine(campaignFolder, RestrictedAreasFile), lines);
-        return $"Restricted areas: {areas} in {RestrictedAreasFile}" + (empty > 0 ? $" ({empty} without a yellow polygon left out)" : "");
+        return $"Restricted areas: {areas} of the zones' and {layerAreas} of house arrests' layers (disabled until their run) in {RestrictedAreasFile}" +
+               (empty > 0 ? $" ({empty} without a yellow polygon left out)" : "");
     }
 
     public static IEnumerable<string> Remove(string campaignFolder)

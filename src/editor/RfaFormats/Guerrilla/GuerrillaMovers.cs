@@ -92,9 +92,10 @@ public static class GuerrillaMovers
     /// <param name="gameplayPropsOf">The gameplay_properties entry with the settings of one of Guerrilla's names (see <see cref="GuerrillaGameplay"/>), or null.</param>
     /// <param name="lodPropsOf">The lod_properties entry for the LOD class of one of Guerrilla's gameplay_props names (see <see cref="GuerrillaLod"/>), or null for none.</param>
     /// <param name="checksumOf">A chunk file's destruction checksum (its header's 0x24), by its name without extension.</param>
+    /// <param name="placedHandles">Filled, if given, with each placed mover's handle by its Guerrilla handle (the cover nodes under them: GuerrillaCover).</param>
     public static (List<ZoneObject> Objects, byte[] Links) Convert(IReadOnlyList<GuerrillaZoneObject> placed, IReadOnlyDictionary<uint, GuerrillaZoneObject> all,
         ZoneSchema schema, Func<string, string?> propsOf, Func<string, string?> gameplayPropsOf, Func<string, string?> lodPropsOf, Func<string, uint> checksumOf,
-        ISet<uint> taken)
+        ISet<uint> taken, IDictionary<uint, uint>? placedHandles = null)
     {
         // Handles: Guerrilla's, unless taken.
         var handleOf = new Dictionary<uint, uint>();
@@ -103,6 +104,7 @@ public static class GuerrillaMovers
             uint handle = o.Handle;
             while (!taken.Add(handle)) handle = (handle & 0xFFFF0000) | ((handle + 1) & 0xFFFF);
             handleOf[o.Handle] = handle;
+            if (placedHandles != null) placedHandles[o.Handle] = handle;
         }
 
         // The objects whose stale anchor data has a correction of ours (see GuerrillaAnchorFixes): their zone

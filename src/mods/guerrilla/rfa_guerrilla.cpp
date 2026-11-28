@@ -1,6 +1,7 @@
 // rfa_guerrilla.dll: RFA-Mod's mods for Red Faction: Guerrilla's world and campaign, in one DLL, so mods\ holds fewer
 // files. Its parts, each in a folder of its own here, and the section of rfa_mods.ini that holds its settings:
 //   guerrilla_campaign  campaign\  the campaign's systems Armageddon no longer has (alert, liberation, ...)  [GuerrillaCampaign]
+//   guerrilla_cover     cover\     Guerrilla's cover: its nodes, search and cover actions, Mason's cover    [GuerrillaCover]
 //   guerrilla_gear      gear\      the player's gear: weapons, the hammer, backpacks, upgrades              [GuerrillaGear]
 //   guerrilla_hud       hud\       Guerrilla's HUD in its world, and the keys of its gear                  [GuerrillaHud]
 //   guerrilla_kiosks    kiosks\    the EDF's news kiosks                                                    [GuerrillaKiosks]
@@ -35,6 +36,7 @@ struct Part {
 
 Part g_parts[] = {
     {L"guerrilla_campaign", guerrilla_campaign::Init, nullptr, false, false},
+    {L"guerrilla_cover", guerrilla_cover::Init, nullptr, false, false},
     {L"guerrilla_gear", guerrilla_gear::Init, guerrilla_gear::Menu, false, false},
     {L"guerrilla_hud", guerrilla_hud::Init, guerrilla_hud::Menu, false, false},
     {L"guerrilla_kiosks", guerrilla_kiosks::Init, nullptr, false, false},
@@ -44,7 +46,7 @@ Part g_parts[] = {
     {L"guerrilla_voices", guerrilla_voices::Init, nullptr, false, false},
     {L"guerrilla_world", guerrilla_world::Init, nullptr, false, false},
 };
-enum PartIndex { kCampaign, kGear, kHud, kKiosks, kPeople, kSave, kVehicles, kVoices, kWorld, kParts };
+enum PartIndex { kCampaign, kCover, kGear, kHud, kKiosks, kPeople, kSave, kVehicles, kVoices, kWorld, kParts };
 static_assert(sizeof(g_parts) / sizeof(g_parts[0]) == kParts, "one entry for each part");
 
 // Catches a crash in one part's start, so it ends up in the log and the other parts still start.
@@ -84,6 +86,7 @@ bool CallMenu(MenuFn menu, const RFAMenu* info) {
 }  // namespace
 
 bool guerrilla_campaign::Running() { return g_parts[kCampaign].running; }
+bool guerrilla_cover::Running() { return g_parts[kCover].running; }
 bool guerrilla_gear::Running() { return g_parts[kGear].running; }
 bool guerrilla_hud::Running() { return g_parts[kHud].running; }
 bool guerrilla_kiosks::Running() { return g_parts[kKiosks].running; }

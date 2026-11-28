@@ -5,9 +5,15 @@
 #include "activities.h"
 #include "world_objects.h"
 
-struct GuerrillaCampaignIcon;  // campaign_api.h
+struct GuerrillaCampaignIcon;     // campaign_api.h
+struct GuerrillaCampaignMapRing;  // campaign_api.h
 
 namespace campaign::activities {
+
+// How long the corner panel's stamp shows after a run (hud_ui_missions_process_activity_status RM 0x895C40: 6000 ms
+// from its interface's victory or loss): COMPLETE for a courier, a convoy or area defense; ESCAPED or FAILED for a
+// courier, FAILED for a convoy.
+constexpr int kResultStampMs = 6000;
 
 class Activity {
 public:
@@ -136,6 +142,11 @@ void SpawnModalEnded();
 unsigned LastSpawnedNode(Mode* mode);
 void SetLastSpawned(unsigned node, Mode mode);
 void SpawnCommand();
+// A modal win of a kind that can't always start marks one of the district's activity_spawn.xtbl entries of its kind
+// completed (activity_base_modal::record_victory: the defensive raids' Raid Defend), kept in the campaign's save; the
+// entries read again after a load.
+void SpawnEntryCompleted(int district, Mode mode);
+void SpawnReloadProgress();
 void OfferHintFrame();  // an offered run's frame: the hint once its 5 s after a natural spawn are up
 // Guerrilla's restricted group (activity_is_allowed_to_initialize RM 0x7551D0): mission vrail, convoy, courier and
 // both raids; one of them may initialize only while no other is offered, starting or running.
@@ -164,6 +175,11 @@ void ReportExplosion(void* owner);
 // score; riding shotgun's later): people 0.1, vehicles their table's value, buildings their own value or their size
 // and importance, props their size (mayhem.cpp).
 float DamageCost(const void* object);
+// Riding shotgun's set_ignore_importance on every mover while it runs (RM 0xA137F0): DamageCost leaves importance out.
+void SetIgnoreImportance(bool ignore);
+// Whether riding shotgun's ride runs (activity_vrail_is_riding_shotgun_running RM 0x75AB00): set_game_destroyed skips the
+// rest then (propaganda, the destroyed table, salvage), as district_sources does.
+bool RidingShotgunRunning();
 // A mission activated (mission_activate_post_save RM 0x79D7EF), by Guerrilla's mission mode: the Tutorial (4) kills
 // mayhem and disables it for good. For the mission framework (step 14); nothing calls it yet.
 void MissionActivated(int missionMode);
@@ -230,9 +246,78 @@ Activity* MakeConvoy();
 bool ConvoysRun();
 bool ConvoyNodeDone(unsigned node);  // a convoy end point's convoy won
 void ConvoyReloadProgress();
-// For the HUD: the convoy's corner panel (false: none), and its route on the maps (x and z pairs; how many points).
+// For the HUD: the convoy's corner panel and the stamp after a run (false: none), and its route on the maps (x and z
+// pairs; how many points).
 bool ConvoyScreen(Screen& screen);
 int ConvoyRoute(float* xz, int most);
+
+// Couriers (courier.cpp): Guerrilla's courier chase, its routes and squads from the world build's couriers.txt.
+Activity* MakeCourier();
+bool CourierNodeDone(unsigned node);  // a courier end point's courier won
+void CourierReloadProgress();
+// For the courier scripts' words: get_active_courier_squad_handle (0xFFFFFFFF none), courier_escape,
+// courier_exit_and_defend.
+unsigned CourierSquadHandle();
+void CourierEscape();
+void CourierExitAndDefend(unsigned object);
+// For the HUD: the courier's corner panel and the stamp after a run (false: none), and his rings on the minimap (how
+// many written).
+bool CourierScreen(Screen& screen);
+int CourierRings(GuerrillaCampaignMapRing* rings, int most);
+
+// House arrest (house_arrest.cpp): Guerrilla's house arrests, their informants, hostages and guards from the world
+// build's house_arrest.txt, the hostages' following from guerrilla_people's followers.
+Activity* MakeHouseArrest();
+bool HouseArrestNodeDone(unsigned node);  // a house arrest node's run won
+void HouseArrestReloadProgress();
+// The use prompt (its icon; 0 none) at an informant or a tied hostage, the results screen's answer, and the player's
+// death (true when the run took it: its results screen instead of the death screen).
+int HouseArrestUsePrompt();
+void HouseArrestChoose(int choice);
+bool HouseArrestTakePlayerDeath();
+// For the HUD: the corner panel while it runs and the stamp after a win (false: none).
+bool HouseArrestScreen(Screen& screen);
+
+// Riding shotgun, "Collateral Damage" (riding_shotgun.cpp): Guerrilla's rides in Jorge's car on vehicle_rails.cpp's rail,
+// from the world build's riding_shotgun.txt. A node's run won, the progress read again after a load, the use prompt at a
+// node (its icon; 0 none), the results screen's answer, the player's death (true when the run took it).
+Activity* MakeRidingShotgun();
+bool RidingShotgunNodeDone(unsigned node);
+void RidingShotgunReloadProgress();
+int RidingShotgunUsePrompt();
+void RidingShotgunChoose(int choice);
+bool RidingShotgunTakePlayerDeath();
+// For the HUD: the corner panel while it rides (false: none).
+bool RidingShotgunScreen(Screen& screen);
+// For the script words: riding_shotgun_start (a node), vrail_play_next_story_section, get_vehicle_from_vrail and
+// vrail_get_patrol_squad (0xFFFFFFFF none), vrail_chase_vehicle_count.
+void RidingShotgunStart(unsigned node);
+void RidingShotgunPlayNextStorySection();
+unsigned VrailVehicle();
+unsigned VrailPatrolSquad();
+void VrailChaseVehicleCount(int count);
+
+// Raids (raids.cpp): EDF Assault (RaidDefend, offered by the natural spawner) and Guerrilla Raid (RaidAttack, from its
+// informant), from raid_data.xtbl and the world build's raids.txt. A node's run won, the progress read again, the use
+// prompt at an offensive start, the loss screen's answer, the player's death (true when a raid took it).
+Activity* MakeRaidDefend();
+Activity* MakeRaidAttack();
+bool RaidNodeDone(unsigned node);
+void RaidReloadProgress();
+int RaidUsePrompt();
+void RaidChoose(int choice);
+bool RaidTakePlayerDeath();
+// For the HUD: the corner panel (and the leave timer) while one is offered or runs, its circle on the minimap.
+bool RaidScreen(Screen& screen);
+int RaidRings(GuerrillaCampaignMapRing* rings, int most);
+// For the script words: raid_register_object (a list ending with 0xFFFFFFFF), set_raid_regions, start_raid,
+// release_squad_to_manager (true when a raid took the squad).
+void RaidRegisterObject(unsigned node, const unsigned* objects);
+void RaidSetRegions(unsigned node, bool attackers, unsigned withdraw, unsigned standard, unsigned attack);
+void RaidStart(unsigned node);
+bool RaidAcceptSquad(unsigned squad);
+// Whether a raid runs (Activities[8] or [9] active: gfm_control_morale_human_killed's test).
+bool RaidRunning();
 
 // Demolitions master (demolitions_master.cpp).
 Activity* MakeDemolitionsMaster();

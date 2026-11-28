@@ -12,6 +12,7 @@
 #include "hud_api.h"
 #include "rfa_menu.h"
 #include "keys.h"
+#include "radio.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -338,6 +339,7 @@ void guerrilla_hud::Menu(const RFAMenu* menu) {
     if (menu->stage == RFA_MENU_BAR) {
         if (ImGui::BeginMenu("Guerrilla")) {
             ImGui::MenuItem("Keys", nullptr, &g_windowOpen);
+            radio::MenuItem();  // Guerrilla's Subtitles option (radio.cpp)
             ImGui::EndMenu();
         }
     } else if (menu->stage == RFA_MENU_WINDOWS && g_windowOpen) {

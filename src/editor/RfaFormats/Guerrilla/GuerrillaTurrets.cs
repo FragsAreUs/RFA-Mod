@@ -17,8 +17,12 @@ public sealed class GuerrillaTurrets
 {
     public const string Table = "turrets.xtbl";
 
-    /// <summary>The turrets Guerrilla's activity layers place on turret spawn nodes, added whether or not a vehicle mounts them.</summary>
-    static readonly string[] PlacedTurrets = ["turret_rocket_guerrilla_inv"];
+    /// <summary>
+    /// The turrets Guerrilla's activity layers place on turret spawn nodes (je_dm_11's rocket turret; the machine guns of
+    /// je_ha_04, je_ha_08 and je_cu_09) and its roadblocks make (roadblock_formation.xtbl: the gauss turrets of Bi-Level,
+    /// RS_Bi-Level, GE_Vehicle_Gap, Split), added whether or not a vehicle mounts them.
+    /// </summary>
+    static readonly string[] PlacedTurrets = ["turret_rocket_guerrilla_inv", "turret_machinegun", "turret_gauss"];
 
     readonly Dictionary<string, XtblElement> rfg;
     readonly XtblFile ours;

@@ -258,6 +258,8 @@ function ui_pause_menu_init()
 	local rfa_apply, rfa_screen = _GetAnyGlobalSilent("rfa_theme_apply"), _GetAnyGlobalSilent("rfa_theme_screen") -- [RFA]
 	if rfa_apply ~= nil and rfa_screen ~= nil and rfa_apply() then -- [RFA]
 		rfa_screen({List, Sub_list}) -- [RFA]
+		local load_pack = _GetAnyGlobalSilent("rfa_theme_load_pack") -- [RFA] the style's pictures, if not in yet
+		if load_pack ~= nil then load_pack(function() rfa_screen({List, Sub_list}) end) end -- [RFA]
 	end -- [RFA]
 end
 

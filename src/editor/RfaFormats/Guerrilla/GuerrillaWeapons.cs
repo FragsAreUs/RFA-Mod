@@ -70,6 +70,9 @@ public static class GuerrillaWeapons
         "turret_jetter_mg", "turret_arttank_burst", "turret_supergauss_solo",
         // the rocket turret demolitions master's je_dm_11 layer places on a turret spawn node (turret_rocket_guerrilla_inv)
         "turret_rocket_standing",
+        // the standing machine gun (turret_machinegun: house arrests' and a courier's layers) and gauss turret
+        // (turret_gauss: the roadblocks')
+        "turret_mg_standing", "turret_gauss_standing",
     ];
 
     /// <summary>The weapons built when none are named.</summary>
@@ -129,9 +132,11 @@ public static class GuerrillaWeapons
     /// Guerrilla's world items its campaign places itself: the M.O.A.B. of its radio tags ("Blast from the Past",
     /// bftp_bomb: items.vpp_pc's bftp_bomb.str2_pc, the mesh blast_carbomb), which guerrilla_campaign's car_bomb.cpp makes
     /// at a M.O.A.B.'s place and touches itself (a car within 5 m): its Touch_Script blast_from_the_past is left out
-    /// (Armageddon has no such script), preloaded, as the ambient props.
+    /// (Armageddon has no such script), preloaded, as the ambient props. And the courier's data case (courier_case:
+    /// items.vpp_pc's courier_case.str2_pc), which guerrilla_campaign's courier makes where the courier dies
+    /// (create_courier_case RM 0x7B1C10) and the player picks up within 2.5 m (the campaign mod's own test, as Guerrilla's).
     /// </summary>
-    public static readonly string[] CampaignItems = ["bftp_bomb"];
+    public static readonly string[] CampaignItems = ["bftp_bomb", "courier_case"];
 
     /// <summary>Guerrilla's weapons its world places (GuerrillaPickups): its propane tanks and its singularity bombs' caches.</summary>
     public static readonly string[] PickupWeapons = ["propane_tank", "singularity_bomb"];
@@ -194,7 +199,8 @@ public static class GuerrillaWeapons
         ["turret_jetter_rocket"] = 232, ["turret_edfrocket_flyer"] = 233, ["turret_missilepod"] = 234, ["turret_missilepod2"] = 235,
         ["turret_gauss_vehicle"] = 236, ["turret_gauss_flyer"] = 237, ["turret_gaussH2H"] = 238, ["turret_supergauss_burst"] = 239,
         ["turret_HeavyTank"] = 240, ["turret_MediumTank"] = 251, ["turret_arttank_single"] = 252, ["turret_harpoon"] = 253,
-        ["turret_arttank_burst"] = 213, ["turret_supergauss_solo"] = 214, ["turret_rocket_standing"] = 215 };  // (216-221 and 223-226 are free too)
+        ["turret_arttank_burst"] = 213, ["turret_supergauss_solo"] = 214, ["turret_rocket_standing"] = 215, ["turret_gauss_standing"] = 216 };
+        // (217-221 and 223-226 are free too)
 
     /// <summary>
     /// How many projectiles the game holds with the guerrilla_gear mod (which Guerrilla's weapons need): 256 (the
@@ -231,6 +237,7 @@ public static class GuerrillaWeapons
         ["turret_missilepod2"] = 177, ["turret_gauss_vehicle"] = 178, ["turret_gauss_flyer"] = 179, ["turret_gaussH2H"] = 180,
         ["turret_supergauss_burst"] = 181, ["turret_HeavyTank"] = 182, ["turret_MediumTank"] = 183, ["turret_arttank_single"] = 184, ["turret_harpoon"] = 185,
         ["turret_jetter_mg"] = 186, ["turret_arttank_burst"] = 187, ["turret_supergauss_solo"] = 188, ["turret_rocket_standing"] = 189,
+        ["turret_mg_standing"] = 190, ["turret_gauss_standing"] = 191,
     };
 
     /// <summary>The files this writes (relative to the overrides folder, then to the mod's folder), for --remove.</summary>
@@ -490,6 +497,19 @@ public static class GuerrillaWeapons
             packSounds.Add(b.AnimationSound(cue, looping, otherEvents) is { } foley ? foley + (looping ? " (a loop)" : "") : $"{cue} (not in Guerrilla's files: left out)");
         yield return $"backpacks: {packSounds.Count} sounds: {string.Join(", ", packSounds)}";
         foreach (string line in b.HitGroupLines) yield return line;
+        // Guerrilla's interface sounds (step 12d, the voices session): the cues of its `system` bank that its interface
+        // scripts play and its game_audio.xtbl names (Ga_cue_ids: menus, HUD, radio, map, timers, alerts), 2D, as
+        // RFG_<cue> in rfgw_system, the bank already built from that one (guerrilla_hud's rfg_play_audio posts them).
+        // Its stings (mus_sting) are music's (step 12b).
+        var interfaceCues = new SortedSet<string>(GuerrillaSoundBanks.InterfaceScriptCues, StringComparer.OrdinalIgnoreCase);
+        var guerrillaTables = Packfile.Open(Path.Combine(guerrilla, "build", "pc", "cache", "misc.vpp_pc"));
+        if (guerrillaTables.Find("game_audio.xtbl") is { } gameAudio)
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                         System.Text.Encoding.UTF8.GetString(guerrillaTables.Read(gameAudio)), ">\\s*([A-Z][A-Z0-9_]{3,})\\s*<"))
+                interfaceCues.Add(m.Groups[1].Value);
+        var interfaceBuilt = interfaceCues.Where(c => b.Sounds.InSoundBank(c, "system") && b.Sounds.Interface(c) != null).ToList();
+        yield return $"interface sounds: {interfaceBuilt.Count} of Guerrilla's (its scripts' and game_audio.xtbl's cues in its system bank) as " +
+                     $"RFG_<cue> in rfgw_system, 2D on Armageddon's interface bus";
         // The sounds, the guns' and their animations': Guerrilla's cues as banks of Armageddon's kind (rfgw_<Guerrilla's bank>), listed for the game.
         foreach (string line in b.Sounds.Log.Distinct()) yield return $"sounds: {line}";
         foreach (string line in b.Sounds.Write(game, overrides, modFolder)) yield return $"sounds: {line}";

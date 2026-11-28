@@ -59,7 +59,9 @@
 //     the vehicle's humans_invulnerable and his own invulnerability.
 #define RFA_MOD_NAME "guerrilla_vehicles"
 #include "rfa_mod.h"
+#include "rfa_guerrilla.h"
 #include "game.h"
+#include "vehicles_api.h"
 #include "campaign/campaign_api.h"
 #include <intrin.h>
 #include <cstdio>
@@ -314,7 +316,58 @@ void DescribeDriver(BYTE* vehicle, char* out, size_t size) {
               npc && (Field<DWORD>(npc, kFlags) & 1) ? ", an activity's driver" : "", npc && DefendingPlayer(npc) ? ", defending the player" : "");
 }
 
+// The rail vehicle (GuerrillaVehicles_SetRailVehicle): the player getting into it goes to its gun's seat, as
+// Guerrilla's player_use_vehicle RM 0xA9E160 sends him when the car is the vehicle rail's (specified_seat = the first
+// turret mount's seat, SPECIFIED); its seat change is off.
+DWORD g_railVehicle = kNone;
+bool g_log;  // RiderLog (read at start-up)
+
+// The exit question (riding shotgun's: control_gameplay_just_pressed_action RM 0x6F72B4 opens a message box,
+// MENU_WARNING / MENU_RS_CANCEL_MESSAGE, when the exit key is pressed in a vehicle while the ride runs;
+// riding_shotgun_cancel_mbox_cb 0x6F6AC0: yes, player_use_vehicle(player, true), out). Here the exit key's
+// player_use_vehicle (0x8B9680, cdecl: the human, act; act false only asks whether he could) is wrapped: with the
+// question set (GuerrillaVehicles_SetRailExitQuestion) and the player seated in the rail's car, Armageddon's own popup
+// asks it (0x5A2980: the body, a callback, the options, their count, the one highlighted, back allowed, priority; option
+// 1 answers 2, option 2 answers 3, Esc or a closed popup 0; it pauses the game) and the key counts as used; a yes gets
+// him out at the next gameplay frame through the game's own player_use_vehicle.
+constexpr DWORD kPlayerUseVehicle = 0x8B9680;
+using PlayerUseVehicleFn = bool(__cdecl*)(BYTE* human, bool act);
+PlayerUseVehicleFn g_playerUseVehicle;
+using PopupAnsweredFn = void(__cdecl*)(int handle, int value);
+using PopupOptionsFn = int(__cdecl*)(const char* body, PopupAnsweredFn answered, const char** options, int count, int highlighted, bool backDisabled,
+                                     int priority);
+auto const PopupOptions = reinterpret_cast<PopupOptionsFn>(0x5A2980);
+auto const PopupClose = reinterpret_cast<void(__cdecl*)(int handle)>(0x5A2AF0);
+constexpr int kPopupYes = 2;          // the first option's answer
+constexpr DWORD kAnswerGuardMs = 300;  // ours: the key that answered isn't taken for a new question
+std::string g_exitQuestion;           // "" none
+int g_exitPopup = -1;
+volatile LONG g_exitAnswer = -1;
+volatile DWORD g_exitAnsweredAt = 0;
+
+void __cdecl ExitAnswered(int handle, int value) {
+    // Inside the popup's own update (the game paused, its lock held): only kept, acted on in ExitQuestionFrame.
+    if (handle != g_exitPopup) return;
+    g_exitAnsweredAt = GetTickCount();
+    InterlockedExchange(&g_exitAnswer, value);
+}
+
+int GunSeat(BYTE* vehicle) {
+    BYTE* mount = TurretMount(vehicle, 0);
+    const BYTE* mountInfo = mount ? Field<const BYTE*>(mount, 0) : nullptr;
+    return mountInfo ? Field<int>(mountInfo, 8) : -1;
+}
+
 bool __cdecl PlayerRequestEnter(BYTE* human, BYTE* vehicle, int* enter) {
+    if (human && vehicle && enter && g_railVehicle != kNone && Handle(vehicle) == g_railVehicle && human == Player() && VehicleOf(human) != g_railVehicle) {
+        const int seat = GunSeat(vehicle);
+        if (seat >= 0) {
+            enter[0] = seat;  // specified_seat
+            enter[1] = 0;     // seat_selection_method: SPECIFIED
+            RFA_LOG_DETAIL_FIRST(20, "Riders: the player gets into the rail's %s: its gun's seat %d (Guerrilla's player_use_vehicle)", VehicleName(vehicle), seat);
+        }
+    }
+    if (!g_log) return g_requestEnter(human, vehicle, enter);
     char driver[200] = "";
     const bool watch = human && vehicle && Watching() && human == Player() && VehicleOf(human) != Handle(vehicle);
     if (watch) DescribeDriver(vehicle, driver, sizeof(driver));
@@ -571,7 +624,6 @@ void* __fastcall CopyHitInfo(void* self, void* unused, const void* source) {
     return g_copyHitInfo(self, unused, source);
 }
 
-bool g_log;  // RiderLog
 
 void __fastcall BulletHit(BYTE* victim, void* unused, BYTE* attacker, float damage, BYTE* info) {
     if (!g_log || !victim || !attacker || attacker != Player() || !Watching() || !Seated(victim) || !IsNpc(victim, nullptr)) {
@@ -641,6 +693,36 @@ void SwitchSeat(BYTE* player) {
                       asked ? "the game takes it" : "the game refuses");
 }
 
+bool __cdecl PlayerUseVehicle(BYTE* human, bool act) {
+    if (act && !g_exitQuestion.empty() && human && human == Player() && g_railVehicle != kNone && VehicleOf(human) == g_railVehicle) {
+        BYTE* vehicle = VehicleByHandle(kWorld, nullptr, g_railVehicle);
+        if (vehicle && InVehicleInteraction(human, vehicle)) {
+            if (g_exitPopup < 0 && GetTickCount() - g_exitAnsweredAt > kAnswerGuardMs) {
+                const char* options[2] = {"MENU_YES", "MENU_NO"};
+                InterlockedExchange(&g_exitAnswer, -1);
+                g_exitPopup = PopupOptions(g_exitQuestion.c_str(), &ExitAnswered, options, 2, 2, false, 0);
+                rfa::LogDetail("Riders: the exit key in the rail's car: the question asked (%s)", g_exitPopup >= 0 ? "Armageddon's popup" : "the popup refused");
+                if (g_exitPopup < 0) return g_playerUseVehicle(human, act);  // no popup: out, as before the question
+            }
+            return true;  // the key counts as used
+        }
+    }
+    return g_playerUseVehicle(human, act);
+}
+
+// The question's answer, at a gameplay frame after it (the game running again).
+void ExitQuestionFrame() {
+    if (g_exitPopup < 0) return;
+    const LONG answer = g_exitAnswer;
+    if (answer < 0) return;
+    g_exitPopup = -1;
+    InterlockedExchange(&g_exitAnswer, -1);
+    BYTE* player = Player();
+    const bool out = answer == kPopupYes && player && g_railVehicle != kNone && VehicleOf(player) == g_railVehicle;
+    rfa::LogDetail("Riders: the exit question answered %s", out ? "yes: out of the rail's car" : "no (or closed): he stays");
+    if (out && g_playerUseVehicle) g_playerUseVehicle(player, true);
+}
+
 void ChangeSeatFrame() {
     if (!g_changeSeats || !Watching()) return;
     BYTE* player = Player();
@@ -649,6 +731,7 @@ void ChangeSeatFrame() {
     if (!JustPressed(kChangeSeatControl, set == -1 ? 0 : set, nullptr)) return;
     BYTE* vehicle = VehicleByHandle(kWorld, nullptr, VehicleOf(player));
     if (!vehicle || !InVehicleInteraction(player, vehicle)) return;
+    if (g_railVehicle != kNone && VehicleOf(player) == g_railVehicle) return;  // riding shotgun: no seat change (control_gameplay_process RM 0x701029)
     SwitchSeat(player);
 }
 
@@ -744,6 +827,7 @@ Fn Hook(const char* what, DWORD address, std::initializer_list<BYTE> opening, vo
 }  // namespace
 
 void RidersFrame() {
+    ExitQuestionFrame();
     ChangeSeatFrame();
     GetOutFrame();
     if (!g_usable) return;
@@ -781,10 +865,14 @@ void StartRiders() {
                                         reinterpret_cast<void*>(&BulletHit));
         g_damageCalc = Hook<DamageCalcFn>("the damage's working out", kDamageCalc, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x58}, reinterpret_cast<void*>(&DamageCalc));
     }
-    if (!g_log) return;  // the riders' log needs RiderLog=1 and Log=1
-    g_usable = Hook<UsableFn>("vehicle_is_usable", kUsable, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x74}, reinterpret_cast<void*>(&Usable));
+    // The exit key's player_use_vehicle always (riding shotgun's exit question).
+    g_playerUseVehicle = Hook<PlayerUseVehicleFn>("player_use_vehicle", kPlayerUseVehicle, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x24},
+                                                  reinterpret_cast<void*>(&PlayerUseVehicle));
+    // The enter request always (the rail vehicle's gun seat), its log with RiderLog.
     g_requestEnter = Hook<RequestEnterFn>("vehicle_interaction_request_enter", kRequestEnter, {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x45, 0x10},
                                           reinterpret_cast<void*>(&PlayerRequestEnter));
+    if (!g_log) return;  // the riders' log needs RiderLog=1 and Log=1
+    g_usable = Hook<UsableFn>("vehicle_is_usable", kUsable, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x74}, reinterpret_cast<void*>(&Usable));
     g_testBullet = Hook<TestBulletFn>("weapons_test_bullet", kTestBullet, {0x55, 0x8B, 0xEC, 0xB8, 0x64, 0x24, 0x00, 0x00}, reinterpret_cast<void*>(&TestBullet));
     g_bulletFilter = Hook<BulletFilterFn>("the bullet ray's filter", kBulletFilter, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C}, reinterpret_cast<void*>(&BulletFilter));
     g_hitLocation = Hook<HitLocationFn>("human_get_hit_location", kHitLocation, {0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x58, 0x02, 0x00, 0x00},
@@ -794,3 +882,26 @@ void StartRiders() {
 }
 
 }  // namespace gv
+
+// ---- For guerrilla_campaign's vehicle rails (vehicles_api.h)
+
+void GuerrillaVehicles_SetRailVehicle(unsigned long vehicleHandle) {
+    if (!guerrilla_vehicles::Running()) return;
+    gv::g_railVehicle = vehicleHandle;
+}
+
+int GuerrillaVehicles_GunSeat(unsigned long vehicleHandle) {
+    if (!guerrilla_vehicles::Running()) return -1;
+    BYTE* vehicle = gv::VehicleByHandle(gv::kWorld, nullptr, vehicleHandle);
+    return vehicle ? gv::GunSeat(vehicle) : -1;
+}
+
+void GuerrillaVehicles_SetRailExitQuestion(const char* text) {
+    if (!guerrilla_vehicles::Running()) return;
+    gv::g_exitQuestion = text ? text : "";
+    if (gv::g_exitQuestion.empty() && gv::g_exitPopup >= 0) {
+        const int popup = gv::g_exitPopup;
+        gv::g_exitPopup = -1;
+        gv::PopupClose(popup);  // its answer (0) is let go
+    }
+}

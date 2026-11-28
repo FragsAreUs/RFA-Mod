@@ -45,6 +45,8 @@
 #include "tool_tips.h"
 #include "fog_of_war.h"
 #include "gps.h"
+#include "radio.h"
+#include "voices/voices_api.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -960,6 +962,7 @@ double ViewPixels() { return ViewMetres() / kZoneMetres * kZonePixels; }
 void OpenMap() {
     if (g_mapOpen) return;
     g_mapOpen = true;
+    GuerrillaVoices_Interface("HUD_MAP_FULL_OPEN");  // Guerrilla's Map_open (step 12d)
     g_full.centreX = g_view.mapX;
     g_full.centreY = g_view.mapY;
     g_full.zoom = kZoomMin;
@@ -975,9 +978,11 @@ void OpenMap() {
 }
 
 void CloseMap(const char* why) {
-    if (g_mapOpen)
+    if (g_mapOpen) {
         rfa::LogDetail("World map closed (%s); while it was open the HUD's update ran %d times, its script %d", why, g_full.hudSteps,
                  g_full.scriptSteps);
+        GuerrillaVoices_Interface("HUD_MAP_FULL_CLOSE");  // Guerrilla's Map_close (step 12d)
+    }
     g_full.hudSteps = g_full.scriptSteps = 0;
     g_mapOpen = false;
     if (g_full.paused) {
@@ -1773,6 +1778,7 @@ void RefreshShopList() {
 
 void OpenShop() {
     g_shop.open = true;
+    GuerrillaVoices_Interface("HUD_SAFE_UPGRADE_OPEN");  // Guerrilla's Weapon_upgrade_menu_open (step 12d)
     g_shop.highlighted = g_shop.top = 0;
     g_shop.lastWheel = g_wheelTotal;
     g_shop.upDown = g_shop.wDown = g_shop.downDown = g_shop.sDown = g_shop.buyDown = g_shop.closeDown = true;  // keys held as it opens aren't presses
@@ -1786,7 +1792,10 @@ void OpenShop() {
 }
 
 void CloseShop(const char* why) {
-    if (g_shop.open) rfa::LogDetail("Upgrade shop closed (%s)", why);
+    if (g_shop.open) {
+        rfa::LogDetail("Upgrade shop closed (%s)", why);
+        GuerrillaVoices_Interface("HUD_SAFE_UPGRADE_CLOSE");  // Guerrilla's Weapon_upgrade_menu_closed (step 12d)
+    }
     g_shop.open = false;
     g_shop.useDown = true;
     if (g_shop.paused) {
@@ -1819,12 +1828,16 @@ void StepShop() {
     if (buyPressed && count > 0 && g_player) {
         const GuerrillaGearUpgrade& chosen = g_shop.list[g_shop.highlighted];
         if (chosen.available) {
-            GuerrillaGear_BuyNow(g_player, g_shop.highlighted);
+            const int index = g_shop.highlighted, boughtBefore = chosen.bought;
+            GuerrillaGear_BuyNow(g_player, index);
             char status[256] = {};
             GuerrillaGear_Status(status, sizeof(status));
             g_shop.status = status;
             g_shop.statusUntil = GetTickCount64() + kShopStatusMs;
             RefreshShopList();
+            // Guerrilla's Weapon_upgrade_purchase, or _no_purchase when it couldn't be bought (step 12d).
+            const bool bought = index < static_cast<int>(g_shop.list.size()) && g_shop.list[index].bought > boughtBefore;
+            GuerrillaVoices_Interface(bought ? "HUD_SAFE_UPGRADE_PURCHASE" : "HUD_SAFE_UPGRADE_NOFUNDS");
         }
     }
     const bool close = HeldDown(VK_ESCAPE) || HeldDown(VK_TAB) || HeldDown(VK_BACK);
@@ -1842,6 +1855,7 @@ void FollowCabinet();
 // Each HUD update in our world: the station the player is at (on foot), and the use key there: an upgrade shop
 // opens Guerrilla's upgrade screen, a weapon locker its weapon cabinet.
 void FollowSafehouses() {
+    radio::InterfaceFrame();  // the alert's changes and the player's death: their sounds (radio.cpp, step 12d)
     FollowCabinet();
     if (g_shop.open) {
         StepShop();
@@ -2364,6 +2378,7 @@ void OpenCabinet(bool crate) {
     g_cabinet.current = 0;
     if (g_cabinet.current == g_cabinet.skipped) g_cabinet.current = CabinetPlace(0, 1);
     g_cabinet.open = true;
+    GuerrillaVoices_Interface("HUD_SAFE_CABINET_OPEN");  // Guerrilla's Weapon_cabinet_open (step 12d)
     tool_tips::Add(crate ? "Ammo_Crate_Weapons" : "Locker");  // hud_ui_weapon_cabinet_process (RM 0x85B33C)
     g_cabinet.scroll = g_cabinet.shine = 0;
     ++g_cabinet.version;
@@ -2381,6 +2396,7 @@ void OpenCabinet(bool crate) {
 
 void CloseCabinet(const char* why, bool giveAmmo) {
     if (!g_cabinet.open) return;
+    GuerrillaVoices_Interface("HUD_SAFE_CABINET_CLOSE");  // Guerrilla's Weapon_cabinet_close (step 12d)
     BYTE* player = g_player;
     if (giveAmmo && player) {
         int guns = 0;
@@ -2475,7 +2491,10 @@ void StepCabinet() {
     if (Pressed(keys::Key(keys::Up), g_cabinet.wDown)) move -= 1;
     if (Pressed(VK_DOWN, g_cabinet.downDown)) move += 1;
     if (Pressed(keys::Key(keys::Down), g_cabinet.sDown)) move += 1;
-    if (move != 0) CabinetMove(move);
+    if (move != 0) {
+        CabinetMove(move);
+        GuerrillaVoices_Interface("HUD_SAFE_CABINET_SCROLL");  // Guerrilla's Weapon_cabinet_scroll_up/_down (step 12d)
+    }
     for (int slot = 0; slot < kCabinetSlots; ++slot)
         if (Pressed('1' + slot, g_cabinet.slotDown[slot])) CabinetPutInSlot(slot);
     const bool close = HeldDown(VK_ESCAPE) || HeldDown(VK_TAB) || HeldDown(VK_BACK);
@@ -3345,6 +3364,7 @@ void FollowCampaignMessages() {
         }
         const std::string shown = kind == kCampaignMessageCount ? WithNumber(text, ms) : text;
         ShowMessage(shown, kind == kCampaignMessagePrimary);
+        if (kind == kCampaignMessagePrimary) GuerrillaVoices_Interface("HUD_POPUP_OTHER");  // Guerrilla's Other_pop_ups (step 12d)
         RFA_LOG_DETAIL_FIRST(40, "The campaign's messages: %s%s%s: \"%s\"%s%s", tag, kind == kCampaignMessageCount ? " with " : "",
                       kind == kCampaignMessageCount ? std::to_string(ms).c_str() : "", shown.c_str(),
                       icon ? ", icon " : "", icon ? icon : "");
@@ -4446,6 +4466,7 @@ struct ActivityScreen {
     std::string title, subtitle, body, objective, timer, result, failure, weapon[4];
     std::string distance;      // running: Transporter's distance to its end
     std::string count, strength;  // running: a convoy's vehicles ("02/05") and its target's health ("80%")
+    std::string hostage[3];       // running: a house arrest's hostages' states ("%d")
     int screen = 0;            // what the campaign shows: 0 none, 1 briefing, 2 running, 3 results
     bool open = false, paused = false;  // our briefing or results screen
     int answered = 0;          // the screen we answered (the campaign may still give it until its next frame)
@@ -4475,6 +4496,7 @@ void OpenLiberation(const std::string& district, const std::string& key, float c
     s = LiberationScreen{};
     s.version = version + 1;
     s.open = true;
+    GuerrillaVoices_Interface("HUD_DISTRICT_LIBERATED");  // Guerrilla's District_liberated (step 12d)
     s.district = district;
     s.controlMax = controlMax;
     s.missions = missions;
@@ -4566,6 +4588,7 @@ void KeepActivity(const GuerrillaCampaignActivity& info) {
     s.distance = info.distance ? info.distance : "";
     s.count = info.count ? info.count : "";
     s.strength = info.strength ? info.strength : "";
+    for (int i = 0; i < 3; ++i) s.hostage[i] = info.hostage[i] ? info.hostage[i] : "";
 }
 
 void OpenActivityScreen(int screen) {
@@ -4679,6 +4702,8 @@ static_assert(sizeof(ActivityResults) == 44, "GuerrillaHud_ActivityComplete's re
 
 constexpr int kAcTransporter = 4, kAcCollateralDamage = 5;  // the screen's numbers of the two kinds it shows
 constexpr int kAcAreaDefense = 8;                           // area defense's, on Guerrilla's mission-complete screen
+constexpr int kAcHouseArrest = 2;                           // house arrest's, on the mission-complete screen too
+constexpr int kAcRaidDefend = 1, kAcRaidAttack = 9;         // the raids', on the mission-complete screen too
 constexpr int kAcNoChoice = 0, kAcFirstHint = 1, kAcSecondHint = 2;
 constexpr float kAcTallySeconds = 1.5f;                     // a tally's count up (process_activity_tallys)
 const char* const kActivityCompleteDocument = "rfg_ui_activity_complete";
@@ -4715,19 +4740,23 @@ ActivityCompleteScreen g_activityComplete;
 
 bool ActivityCompleteOpen() { return g_activityComplete.open; }
 
-// Which document a screen's number opens (cUI_activity_complete_doc): area defense's the mission-complete screen, the
-// others the activity-complete screen.
-const char* ActivityCompleteDocument(int ac) { return ac == kAcAreaDefense ? kMissionCompleteDocument : kActivityCompleteDocument; }
+// Which document a screen's number opens (cUI_activity_complete_doc): area defense's and house arrest's the
+// mission-complete screen, the others the activity-complete screen.
+bool OnMissionComplete(int ac) { return ac == kAcAreaDefense || ac == kAcHouseArrest || ac == kAcRaidDefend || ac == kAcRaidAttack; }
+const char* ActivityCompleteDocument(int ac) { return OnMissionComplete(ac) ? kMissionCompleteDocument : kActivityCompleteDocument; }
 
 bool ActivityCompleteWants(const std::string& document) {
     return g_activityComplete.open && _stricmp(document.c_str(), ActivityCompleteDocument(g_activityComplete.ac)) == 0;
 }
 
 // The screen's number for Guerrilla's activity mode (hud_ui_activity_complete_start's table), 0 for one it doesn't show
-// yet (the raids and house arrest, not ported).
+// yet (the raids, not ported).
 int ActivityCompleteNumber(int mode) {
     if (mode == 1) return kAcCollateralDamage;  // ACTIVITY_MODE_VEHICLE_RAIL
     if (mode == 4) return kAcTransporter;       // ACTIVITY_MODE_DELIVERY
+    if (mode == 10) return kAcHouseArrest;      // ACTIVITY_MODE_HOUSE_ARREST
+    if (mode == 8) return kAcRaidDefend;        // ACTIVITY_MODE_RAID_DEFEND
+    if (mode == 9) return kAcRaidAttack;        // ACTIVITY_MODE_RAID_ATTACK
     if (mode == 16) return kAcAreaDefense;      // ACTIVITY_MODE_AREA_DEFENSE
     return 0;
 }
@@ -4775,9 +4804,10 @@ void OpenActivityComplete() {
     s.success = r.success != 0;
     s.failure = s.success ? nullptr : ActivityFailureTag(r.reason);
     for (ActivityCompleteTally& tally : s.tallies) tally = ActivityCompleteTally{};
-    if (s.ac == kAcAreaDefense) {
-        // area_defense_load_info 0x8463B0 (as the raids' and house arrest's): the activity's title, no tallies.
-        s.title = "ACT_AREA_DEFENSE_NAME";
+    if (s.ac == kAcAreaDefense || s.ac == kAcHouseArrest || s.ac == kAcRaidDefend || s.ac == kAcRaidAttack) {
+        // area_defense_load_info 0x8463B0, house_arrest_load_info 0x846360 (as the raids'): the activity's title, no
+        // tallies.
+        s.title = s.ac == kAcHouseArrest ? "ACT_HA_NAME" : s.ac == kAcRaidDefend ? "ACT_RAID_DEFENSE" : s.ac == kAcRaidAttack ? "ACT_RAID_OFFENSE" : "ACT_AREA_DEFENSE_NAME";
         s.goalShown = false;
         s.goal = 0.0f;
     } else if (s.ac == kAcTransporter) {
@@ -4841,10 +4871,10 @@ void StepActivityComplete() {
     const char* const document = ActivityCompleteDocument(s.ac);
     const Document* doc = FindDocument(document);
     if (!doc || doc->missing) {
-        CloseActivityComplete(kAcFirstHint, s.ac == kAcAreaDefense ? "no rfg_ui_mission_complete document" : "no rfg_ui_activity_complete document");
+        CloseActivityComplete(kAcFirstHint, OnMissionComplete(s.ac) ? "no rfg_ui_mission_complete document" : "no rfg_ui_activity_complete document");
         return;
     }
-    if (s.ac == kAcAreaDefense && !s.logoTied)
+    if (OnMissionComplete(s.ac) && !s.logoTied)
         if (Document* settled = FindDocument(document); settled && DocumentSettled(*settled)) {
             TieSheetAgain(kGuerrillaLogoSheet);
             s.logoTied = true;
@@ -4991,20 +5021,21 @@ std::string NextCommandWord() {
 void ActivityCompleteCommand() {
     if (!g_consoleCommandRunning) return;
     const std::string kind = NextCommandWord(), outcome = NextCommandWord(), reasonWord = NextCommandWord();
-    const char* const usage = "rfg_activity_complete transporter|collateral|areadefense [won|failed] [died|time|left_vehicle|vehicle_destroyed|"
+    const char* const usage = "rfg_activity_complete transporter|collateral|areadefense|housearrest [won|failed] [died|time|left_vehicle|vehicle_destroyed|"
                               "escaped|left_area|ammo|hostages|building|damage]\n";
     ActivityResults results{};
     results.size = sizeof(ActivityResults);
     const bool transporter = _stricmp(kind.c_str(), "transporter") == 0 || _stricmp(kind.c_str(), "express") == 0;
     const bool collateral = _stricmp(kind.c_str(), "collateral") == 0 || _stricmp(kind.c_str(), "shotgun") == 0;
+    const bool houseArrest = _stricmp(kind.c_str(), "housearrest") == 0;
     const bool areaDefense = _stricmp(kind.c_str(), "areadefense") == 0 || _stricmp(kind.c_str(), "heavymetal") == 0;
-    const bool failed = areaDefense || _stricmp(outcome.c_str(), "failed") == 0 || _stricmp(outcome.c_str(), "fail") == 0;
-    if ((!transporter && !collateral && !areaDefense) || (!failed && !outcome.empty() && _stricmp(outcome.c_str(), "won") != 0 &&
+    const bool failed = areaDefense || houseArrest || _stricmp(outcome.c_str(), "failed") == 0 || _stricmp(outcome.c_str(), "fail") == 0;
+    if ((!transporter && !collateral && !areaDefense && !houseArrest) || (!failed && !outcome.empty() && _stricmp(outcome.c_str(), "won") != 0 &&
                                                           _stricmp(outcome.c_str(), "success") != 0)) {
         ConsolePrint(usage);
         return;
     }
-    if (!FindDocument(areaDefense ? kMissionCompleteDocument : kActivityCompleteDocument)) {
+    if (!FindDocument(areaDefense || houseArrest ? kMissionCompleteDocument : kActivityCompleteDocument)) {
         ConsolePrint("Guerrilla's activity-complete screen needs the HUD's map ([GuerrillaHud] Map=1)\n");
         return;
     }
@@ -5013,6 +5044,10 @@ void ActivityCompleteCommand() {
         // area defense shows only its losses: left the area, by default.
         results.mode = 16;
         results.reason = 8;  // ACTIVITY_FAIL_LEFT_AREA
+    } else if (houseArrest) {
+        // house arrest shows only its losses: the hostages dead, by default.
+        results.mode = 10;
+        results.reason = 10;  // ACTIVITY_FAIL_HOSTAGES_DEAD
     } else if (transporter) {
         // guerrilla_express_load_info's test numbers (30, 100, 25.23, 46.75), as seconds: pro, target, best, yours.
         results.mode = 4;
@@ -5121,7 +5156,8 @@ std::string WeaponPicture(const std::string& name) {
 
 // rfg_activity() -> screen, version, mode, title, subtitle, body, objective, timer, result, failure, limit, par, best,
 //   elapsed, status, success, pro_time, out_of_range, salvage, distance (Transporter's to its end), count, strength
-//   (a convoy's vehicles "02/05" and its target's health "80%")
+//   (a convoy's vehicles "02/05" and its target's health "80%"), result_tag, failure_tag (the result's and the
+//   failure's string tags as they are), hostage_1, hostage_2, hostage_3 (a house arrest's hostages' states, "%d")
 //   The campaign's activity (screen 0 none, 1 the briefing, 2 running, 3 the results), its texts as Guerrilla's (from
 //   its tags), its times "mm:ss" ("" for none: limit 0, no best yet); status 0, 1 unstable, 2 destroyed.
 //   rfg_activity_weapon(i) -> picture, rounds: its i-th weapon (1-4), nothing past the last.
@@ -5151,7 +5187,10 @@ int __cdecl LuaActivity(lua_State* L) {
     lua_pushstring(L, s.distance.c_str());  // Transporter's distance to its end
     lua_pushstring(L, s.count.c_str());     // a convoy's vehicles left, of all
     lua_pushstring(L, s.strength.c_str());  // a capture convoy's target's health
-    return 22;
+    lua_pushstring(L, s.result.c_str());    // the result's and the failure's tags (for the stamp's upper-cased text)
+    lua_pushstring(L, s.failure.c_str());
+    for (int i = 0; i < 3; ++i) lua_pushstring(L, s.hostage[i].c_str());  // a house arrest's hostages' states
+    return 27;
 }
 
 int __cdecl LuaActivityWeapon(lua_State* L) {
@@ -5916,6 +5955,7 @@ void guerrilla_hud::RegisterLua(rfa::game::lua_State* L) {
     rfa::game::lua_register(L, "rfg_guerrilla_text", LuaGuerrillaText);
     rfa::game::lua_register(L, "rfg_map_rings", LuaMapRings);
     rfa::game::lua_register(L, "rfg_map_ring", LuaMapRing);
+    radio::RegisterLua(L);  // the radio box and subtitles (radio.cpp, step 12c)
 }
 
 // Guerrilla's activity-complete screen, for guerrilla_campaign as one of the two kinds it shows ends (Guerrilla's
@@ -5944,6 +5984,8 @@ bool GuerrillaHud_BombShown(int pair) { return guerrilla_hud::Running() && g_bom
 // The nav beacon (see "The nav beacon"): one at a time, a new one in place of the old.
 void GuerrillaHud_AddPlayerMarker(float x, float y, float z, int attached) {
     if (!guerrilla_hud::Running()) return;
+    // Guerrilla's Gps_placed (step 12d), for a new beacon (not one set again where it is).
+    if (!g_beacon.shown || std::fabs(g_beacon.x - x) + std::fabs(g_beacon.z - z) > 1.0f) GuerrillaVoices_Interface("HUD_MAP_FULL_GPS_PLACE");
     g_beacon.shown = true;
     g_beacon.attached = attached != 0;
     g_beacon.x = x;
@@ -5952,7 +5994,10 @@ void GuerrillaHud_AddPlayerMarker(float x, float y, float z, int attached) {
     RFA_LOG_DETAIL_FIRST(40, "Nav beacon: at (%.0f, %.0f, %.0f)%s", x, y, z, attached ? ", on an activity's icon" : "");
 }
 
-void GuerrillaHud_RemovePlayerMarker() { g_beacon = {}; }
+void GuerrillaHud_RemovePlayerMarker() {
+    if (g_beacon.shown) GuerrillaVoices_Interface("HUD_MAP_FULL_GPS_REMOVE");  // Guerrilla's Gps_removed (step 12d)
+    g_beacon = {};
+}
 
 int GuerrillaHud_HasPlayerMarker() { return guerrilla_hud::Running() && g_beacon.shown ? 1 : 0; }
 
@@ -6085,4 +6130,16 @@ void guerrilla_hud::Init() {
     for (const std::string& world : g_worlds) worlds += (worlds.empty() ? "" : ", ") + world;
     rfa::LogDetail("Guerrilla's HUD (%s) in the worlds %s%s", documents.c_str(), worlds.c_str(),
              g_mapDocument.empty() ? "" : "; the world map's key is [GuerrillaKeys] Map= (F7 Guerrilla > Keys)");
+}
+
+// For the other parts (riding shotgun's exit question, guerrilla_vehicles): Guerrilla's text for one of its string tags
+// (hud_messages.txt), copied out: 1, or 0 when it isn't one of its strings (or the HUD isn't running).
+int GuerrillaHud_Text(const char* tag, char* out, int size) {
+    if (!out || size <= 0) return 0;
+    out[0] = 0;
+    if (!guerrilla_hud::Running()) return 0;
+    const std::string text = Unescaped(GuerrillaText(tag));
+    if (text.empty()) return 0;
+    strncpy_s(out, static_cast<size_t>(size), text.c_str(), _TRUNCATE);
+    return 1;
 }

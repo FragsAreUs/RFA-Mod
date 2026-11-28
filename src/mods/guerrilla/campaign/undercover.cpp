@@ -40,6 +40,7 @@
 #include "handle_kinds.h"
 #include "liberation.h"
 #include "restricted_areas.h"
+#include "people/people_api.h"
 #include <string.h>
 #include <string>
 
@@ -74,7 +75,9 @@ int __cdecl Disposition(BYTE* human, BYTE* other) {
     if (undercover <= disposition) return disposition;  // he isn't less hostile as a civilian (the Marauders)
     const bool withTheEdf = TeamDisposition(team, kEdf) >= kFriendly;
     if (withTheEdf && liberation::AlertLevel() >= handles::AlertYellow) return disposition;
-    if (withTheEdf && restricted_areas::PlayerInside()) return disposition;  // seen in an EDF base: an enemy
+    // Seen in an EDF base: an enemy once Guerrilla's warnings have run out (in a vehicle at once; guerrilla_people's
+    // confront.cpp, step 12c: ext_res_warn1, then ext_res_warn2).
+    if (withTheEdf && restricted_areas::PlayerInside() && GuerrillaPeople_IntruderHostile()) return disposition;
     if (alert_sources::Believes(human, kEnemyBelief, *reinterpret_cast<const DWORD*>(other + kHandle))) return disposition;
     return undercover;
 }

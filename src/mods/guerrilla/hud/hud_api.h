@@ -24,6 +24,10 @@ struct GuerrillaHudActivityResults {
 // found shows its own pair's), for guerrilla_campaign's car bomb.
 bool GuerrillaHud_BombShown(int pair);
 
+// Guerrilla's text for one of its string tags (hud_messages.txt: its hud, activity, menu, script and mission strings),
+// copied into out (size bytes): 1, or 0 when it isn't one of them (or the HUD isn't running).
+int GuerrillaHud_Text(const char* tag, char* out, int size);
+
 // Guerrilla's keys (keys.cpp, [GuerrillaKeys]): a number that goes up with each change made in the F7 window.
 int GuerrillaHud_KeysVersion();
 

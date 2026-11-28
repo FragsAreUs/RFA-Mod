@@ -39,6 +39,46 @@ function rfa_theme_accent() -- [RFA]
 	return RFA_THEME_ACCENTS[index + 1] or RFA_THEME_ACCENTS[1] -- [RFA]
 end -- [RFA]
 
+-- [RFA] The UI pack (the Modern style's pictures) is a document of its own, which the loader loads when asked
+-- [RFA] (rfa_load_ui_pack; it then stays loaded). Wherever the Modern style is turned on (the main menu as it opens,
+-- [RFA] the pause menu, Options > Main Menu as the style changes) this asks for it, and calls done once it is in, so
+-- [RFA] what was drawn without its pictures gets them. Nothing if it's in already, or if the style is Classic.
+local function rfa_pack_waits() -- [RFA] (in _UGGlobals, as the screens' states)
+	local waits = rawget(_UGGlobals, "Rfa_theme_pack_waits") -- [RFA]
+	if waits == nil then -- [RFA]
+		waits = {next = 1} -- [RFA]
+		rawset(_UGGlobals, "Rfa_theme_pack_waits", waits) -- [RFA]
+	end -- [RFA]
+	return waits -- [RFA]
+end -- [RFA]
+
+function rfa_theme_load_pack(done) -- [RFA]
+	if not rfa_theme_modern() or vint_document_find(RFA_THEME_PACK) ~= 0 then return end -- [RFA]
+	local load = _GetAnyGlobalSilent("rfa_load_ui_pack") -- [RFA] (the loader's: false if the pack isn't made yet)
+	if load == nil or not load() then return end -- [RFA]
+	local waits = rfa_pack_waits() -- [RFA]
+	local id = waits.next -- [RFA]
+	waits.next = waits.next + 1 -- [RFA]
+	waits[id] = done -- [RFA]
+	thread_new("rfa_theme_pack_wait", id) -- [RFA]
+end -- [RFA]
+
+function rfa_theme_pack_wait(id) -- [RFA] while the pack's document loads (a few frames; ten seconds at most)
+	local waits = rfa_pack_waits() -- [RFA]
+	for i = 1, 600 do -- [RFA]
+		if vint_document_find(RFA_THEME_PACK) ~= 0 then -- [RFA]
+			local done = waits[id] -- [RFA]
+			waits[id] = nil -- [RFA]
+			if done ~= nil and rfa_theme_modern() then pcall(done) end -- [RFA] (what asked may have gone meanwhile)
+			return -- [RFA]
+		end -- [RFA]
+		thread_yield() -- [RFA]
+	end -- [RFA]
+	waits[id] = nil -- [RFA]
+	local log = _GetAnyGlobalSilent("rfa_log") -- [RFA]
+	if log ~= nil then log("UI pack: rfa_ui_modern didn't load; the Modern style does without its pictures") end -- [RFA]
+end -- [RFA]
+
 -- [RFA] Sets the shared colours from the settings (Modern: the accent; Classic: the game's own). Called as the
 -- [RFA] main menu opens and when the style or accent is changed; what is drawn after takes them.
 function rfa_theme_apply() -- [RFA]

@@ -59,6 +59,7 @@
 #include "save.h"
 #include "tables.h"
 #include "world_objects.h"
+#include "voices/voices_api.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,7 @@ const Garage kGarages[] = {{"je_td_08", 0xA60004AF}, {"je_td_09", 0x9800004C}}; 
 
 struct Definition {
     std::string name, subtitle, baseName;
+    int radioNumber = 1;            // base_delivery_definition_data::load 0x786E2C: act_td_%02dA_, at random 1-8
     float speed = -1.0f;            // Vehicle_Overrides/Vehicle_Speed (no row has one)
     int mostHitPoints = -1;         // Vehicle_Overrides/Vehicle_Hit_Points
     float health = 1.0f;            // Vehicle_Overrides/Vehicle_Health
@@ -178,6 +180,7 @@ void LoadDefinitions() {
     for (const tables::Element& row : rows) {
         Definition d;
         d.name = row.Text("Name");
+        d.radioNumber = 1 + rand() % 8;
         d.subtitle = row.Text("Subtitle");
         d.baseName = row.Text("base_activity_data");
         d.endRadius = row.Number("End_Radius", 5.0f);
@@ -516,6 +519,7 @@ protected:
         if (d.alertLevel >= 0 && liberation::AlertLevel() < d.alertLevel) liberation::SetAlertLevel(d.alertLevel);
         timeLeft_ = d.timeToComplete;
         failLeft_ = d.timeToFail;
+        cueSecond_ = -1;
         outOfCar_ = timerStarted_ = alertDropped_ = ended_ = awaiting_ = won_ = false;
         rewardCount_ = 0;
         elapsed_ = 0;
@@ -525,7 +529,18 @@ protected:
         lastCarPos_ = PositionOf(VehicleByHandle(car_));
         distanceToEnd_ = sqrtf(Squared(lastCarPos_, route_->end->pos)) - d.endRadius;
         messages::Tip("Guerrilla_Express", kTipMs);
+        // activity_do_frame_active (0x758200 / append 0x758280): Mason's start line, then TIMED's answer 500 ms after it.
+        const int start = PlayLine("start", "PCM01", 0);
+        if (start) PlayLine("start_res", "TIMED", start);
         return true;
+    }
+
+    int PlayLine(const char* kind, const char* persona, int after) const {
+        char line[48];
+        sprintf_s(line, "act_td_%02dA_%s", route_ ? route_->definition->radioNumber : 1, kind);
+        const int id = after ? GuerrillaVoices_RadioAfter(line, persona, after, 500) : GuerrillaVoices_Radio(line, persona, nullptr);
+        rfa::LogDetail("Transporter: radio line %s by %s%s", line, persona, id ? "" : ": not queued (the voices part off or the line unknown)");
+        return id;
     }
 
     // activity_do_frame_active 0x7B7D20.
@@ -560,6 +575,13 @@ protected:
         if (timerStarted_) {
             timeLeft_ -= ms;
             elapsed_ += ms;
+            // activity_do_frame_active (RM 0x7B7F8B): from 4 s left, Final_seconds_remain (HUD_TIMER_STD_SECOND) at each
+            // whole second, once.
+            const int second = timeLeft_ > 0 ? timeLeft_ / 1000 : 0;
+            if (second <= 4 && second != cueSecond_) {
+                cueSecond_ = second;
+                GuerrillaVoices_Interface("HUD_TIMER_STD_SECOND");
+            }
         }
         // Out of the car (any seat counts as in it).
         if (*reinterpret_cast<const DWORD*>(player + kHumanVehicle) == car_) {
@@ -629,6 +651,7 @@ private:
         rewardCount_ = (firstWin ? 1 : 0) + (parNow ? 1 : 0);
         Activity::RecordVictory({});  // the framework's (interface VICTORY, kiosk lines); the rewards come at the end
         won_ = true;
+        PlayLine("win_res", "TIMED", 0);  // do_end_processing's WIN_RESPONSE
         rfa::LogDetail("Transporter %s: delivered in %.2f s (best %.2f s, par %d s)%s%s", route_->definition->name.c_str(), elapsed_ / 1000.0f,
                  p.best / 1000.0f, route_->definition->parTime / 1000, firstWin ? ", the first time" : "", parNow ? ", par beaten" : "");
         ShowResults(true, Success);
@@ -872,6 +895,7 @@ private:
     const Route* route_ = nullptr;
     DWORD car_ = kNone;
     int timeLeft_ = 0, failLeft_ = 0, elapsed_ = 0;  // ms
+    int cueSecond_ = -1;  // the last second cued (0x2273E54)
     bool outOfCar_ = false, timerStarted_ = false, alertDropped_ = false;
     bool ended_ = false, awaiting_ = false, won_ = false;
     bool retrying_ = false, retryDeferred_ = false, exitAsked_ = false;  // RETRY chosen: its steps (StepRetry)
@@ -931,4 +955,7 @@ void GuerrillaCampaign_ActivityCompleteChoose(int choice) {
     if (!guerrilla_campaign::Running()) return;
     campaign::activities::DeliveryChoose(choice);
     campaign::activities::AreaDefenseChoose(choice);
+    campaign::activities::HouseArrestChoose(choice);
+    campaign::activities::RidingShotgunChoose(choice);
+    campaign::activities::RaidChoose(choice);
 }

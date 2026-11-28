@@ -224,6 +224,7 @@
 #include "rfa_bundle.h"
 #include "rfa_menu.h"
 #include "guerrilla_gear.h"
+#include "voices/voices_api.h"
 #include <malloc.h>
 #include <algorithm>
 #include <cmath>
@@ -931,8 +932,11 @@ bool IsHeld(const BYTE* human) {
     return HandleIsNot(reinterpret_cast<const ActionHandle*>(human + kHeldBy), nullptr, -1) != FALSE;
 }
 
+void SayHammerSwing(BYTE* player);  // below, with the hammer's helpers
+
 bool __cdecl MeleeStart(BYTE* human, const void* move, bool first, bool second) {
     const bool started = g_meleeStart(human, move, first, second);
+    if (started && human && human == LocalPlayer() && PlaysSet(human, kMasonSet)) SayHammerSwing(human);
     // Swung on the move the game has held his heading already; standing, the player isn't held at all.
     if (started && human && human == LocalPlayer() && PlaysSet(human, kMasonSet) && !IsHeld(human))
         SlotHandle(reinterpret_cast<ActionHandle*>(human + kHeldBy), nullptr, kMeleeSlot);
@@ -1415,6 +1419,16 @@ constexpr ULONGLONG kHandsSettleMs = 300;     // the game's own equip gets this 
 auto const RecordEquipped = reinterpret_cast<BYTE*(__fastcall*)(BYTE* human, void* unused, int hand)>(0x84E840);
 auto const RecordWanted = reinterpret_cast<BYTE*(__fastcall*)(BYTE* human, void* unused, int hand)>(0x84E860);
 auto const PlayerEquip = reinterpret_cast<bool(__cdecl*)(BYTE* player, BYTE* record, int hand, bool first, bool second)>(0x8BB420);
+
+// Mason's grunt as he swings his hammer (step 12c, the voices session): Guerrilla's anim_files.xtbl puts voc_swing_pc
+// on the hammer's swing clips (plyr_hmr_mele and its kin, frames 4-6), played by play_anim_trigger_voice (RM
+// 0x7F6AF7). Here at the swing's start (the melee start above) with the hammer in his hand; the line's own rule
+// (rfg_voice_lines: its delay, cooldowns and chance) does the rest. Through guerrilla_voices (PCM01, Mason's persona).
+void SayHammerSwing(BYTE* player) {
+    if (!IsHammer(RecordWeapon(RecordEquipped(player, nullptr, 0)))) return;
+    const int status = GuerrillaVoices_PlayAs(player, "PCM01", "voc_swing_pc", -1);  // the player is Mason, whatever his character
+    RFA_LOG_DETAIL_FIRST(5, "Hammer: Mason's swing grunt voc_swing_pc (status %d)", status);
+}
 
 ULONGLONG g_carriedThrownAt;  // when the player last threw a carried weapon (0: his hands aren't watched)
 ULONGLONG g_nextHandsCheck;

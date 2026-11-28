@@ -207,6 +207,10 @@ local function rfa_options_save()
 				part:set_color(COLOR_HIGHLIGHT_BAR.R, COLOR_HIGHLIGHT_BAR.G, COLOR_HIGHLIGHT_BAR.B) -- [RFA]
 			end -- [RFA]
 			rfa_theme_highlight(highlight) -- [RFA]
+			-- [RFA] Modern turned on here, the UI pack may not be loaded yet (the main menu loads it only if it
+			-- [RFA] opened in Modern): ask for it, and give this page's highlight its pictures once it's in.
+			local load_pack = _GetAnyGlobalSilent("rfa_theme_load_pack") -- [RFA]
+			if load_pack ~= nil then load_pack(function() rfa_theme_highlight(highlight) end) end -- [RFA]
 		end -- [RFA]
 	end -- [RFA]
 end

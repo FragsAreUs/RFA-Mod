@@ -55,6 +55,7 @@ constexpr DWORD kOrdersType = 0x98, kOrdersTeam = 0x9C, kOrdersPlace = 0xA0, kOr
 // spawn manager simulating the squads beyond it).
 constexpr DWORD kSquadFlags = 0x50, kForceSpawn = 1u << 3;
 constexpr int kAttackOrders = 3;  // Armageddon's orders (0x110212C): Standard 1, Defend 2, Attack 3
+constexpr DWORD kDefinitionTeam = 0xC;  // a squad definition's team (guerrilla_squads.cpp's)
 
 using GoToFn = int(__fastcall*)(BYTE* ai, void* unused, const float* place, int movement, int stance, int priority, DWORD cellLow, DWORD cellHigh,
                                 bool flag);
@@ -106,8 +107,8 @@ Made Make(const Order& order, Squad& out, std::string& why) {
         why = "no squad " + order.squad + " in squads.xtbl";
         return Made::Failed;
     }
-    BYTE* target = static_cast<BYTE*>(ObjectFromHandle(order.target));
-    if (!target) {
+    BYTE* target = order.atPlace ? nullptr : static_cast<BYTE*>(ObjectFromHandle(order.target));
+    if (!target && !order.atPlace) {
         why = "its target is gone";
         return Made::Failed;
     }
@@ -120,23 +121,23 @@ Made Make(const Order& order, Squad& out, std::string& why) {
             groupName.clear();
         }
     }
-    const Vector at = PositionOf(target);
+    const Vector at = target ? PositionOf(target) : order.place;
     alignas(8) BYTE parameters[kParametersSize] = {};
     SpawnParameters(parameters, nullptr);
     *reinterpret_cast<Vector*>(parameters + kPlace) = order.place;
-    // Facing the target (the matrix's rows: right, up, forward; Guerrilla's squad_orient, its y zeroed).
+    // Facing the target (the matrix's rows: right, up, forward; Guerrilla's squad_orient, its y zeroed), or as given.
     float fx = at.x - order.place.x, fz = at.z - order.place.z;
     const float length = sqrtf(fx * fx + fz * fz);
     fx = length > 0.01f ? fx / length : 0.0f;
     fz = length > 0.01f ? fz / length : 1.0f;
-    const float orientation[9] = {fz, 0.0f, -fx, 0.0f, 1.0f, 0.0f, fx, 0.0f, fz};
-    memcpy(parameters + kOrientation, orientation, sizeof(orientation));
+    const float facing[9] = {fz, 0.0f, -fx, 0.0f, 1.0f, 0.0f, fx, 0.0f, fz};
+    memcpy(parameters + kOrientation, order.orientation ? order.orientation : facing, sizeof(facing));
     *reinterpret_cast<BYTE**>(parameters + kDefinition) = definition;
     *reinterpret_cast<void**>(parameters + kVehicleGroup) = group;
-    *reinterpret_cast<int*>(parameters + kOrdersType) = kAttackOrders;
-    *reinterpret_cast<int*>(parameters + kOrdersTeam) = kEdf;
+    *reinterpret_cast<int*>(parameters + kOrdersType) = order.orders;
+    *reinterpret_cast<int*>(parameters + kOrdersTeam) = order.ownTeam ? *reinterpret_cast<const int*>(definition + kDefinitionTeam) : kEdf;
     *reinterpret_cast<Vector*>(parameters + kOrdersPlace) = at;
-    *reinterpret_cast<DWORD*>(parameters + kOrdersTarget) = order.target;
+    *reinterpret_cast<DWORD*>(parameters + kOrdersTarget) = order.atPlace ? kNone : order.target;
     if (order.forceSpawn) *reinterpret_cast<DWORD*>(parameters + kSquadFlags) |= kForceSpawn;
     // Its members' weapons by guerrilla_people's squad set (named for the squads made now, and by its handle for
     // members made later).
@@ -305,4 +306,37 @@ void Frame() {
     if (BYTE* player = static_cast<BYTE*>(Player())) RetireLeaving(player);
 }
 
+// ---- New orders for a squad that is there (Armageddon's own node re-order 0x800DB0: an orders record, 0x425090 on 0x20
+// bytes: +0 the type, +4 the team, +8 the place, +0x14 the target's handle; the orders pool 0x12E52A0's create 0x509B90
+// (thiscall, the record: a handle, 0xF831A4's value for none); the squad's 0x80F6F0 (thiscall, the handle), which tells
+// each member's AI). The pool frees the orders nobody uses when it's full (0x509620 -> 0x5099B0).
+namespace {
+auto const SquadByHandle = reinterpret_cast<BYTE*(__fastcall*)(void* world, void* unused, DWORD handle)>(0xA35A10);
+auto const OrdersRecord = reinterpret_cast<void(__fastcall*)(BYTE* record, void* unused)>(0x425090);
+auto const MakeOrders = reinterpret_cast<DWORD(__fastcall*)(void* pool, void* unused, const BYTE* record)>(0x509B90);
+auto const SetSquadOrders = reinterpret_cast<void(__fastcall*)(BYTE* squad, void* unused, DWORD orders)>(0x80F6F0);
+void* const kOrdersPool = reinterpret_cast<void*>(0x12E52A0);
+const DWORD* const kNoOrders = reinterpret_cast<const DWORD*>(0xF831A4);
+}  // namespace
+
+bool Reorder(DWORD squad, int orders, int team, DWORD target) {
+    BYTE* object = squad != kNone ? SquadByHandle(reinterpret_cast<void*>(0x1870630), nullptr, squad) : nullptr;
+    const void* goal = target != kNone ? ObjectFromHandle(target) : nullptr;
+    if (!object || !goal) return false;
+    alignas(8) BYTE record[0x20] = {};
+    OrdersRecord(record, nullptr);
+    *reinterpret_cast<int*>(record + 0x0) = orders;
+    *reinterpret_cast<int*>(record + 0x4) = team;
+    *reinterpret_cast<Vector*>(record + 0x8) = PositionOf(goal);
+    *reinterpret_cast<DWORD*>(record + 0x14) = target;
+    const DWORD made = MakeOrders(kOrdersPool, nullptr, record);
+    if (made == *kNoOrders) return false;
+    SetSquadOrders(object, nullptr, made);
+    return true;
+}
+
+int TeamOfSquad(const std::string& squad) {
+    const BYTE* definition = SquadDefinition(squad.c_str());
+    return definition ? *reinterpret_cast<const int*>(definition + kDefinitionTeam) : -1;
+}
 }  // namespace campaign::attack_squads

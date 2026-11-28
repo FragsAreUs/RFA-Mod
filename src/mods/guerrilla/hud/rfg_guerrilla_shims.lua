@@ -196,7 +196,16 @@ function rfg_is_multiplayer()		-- the Guerrilla world is single player
 	return false
 end
 
-function rfg_play_audio(name)		-- Guerrilla's interface sounds aren't brought over yet
+-- Guerrilla's interface sounds (step 12d): its cue as the event RFG_<cue>, 2D, which the Guerrilla builder's
+-- weapons part puts in rfgw_system (Guerrilla's own `system` bank); posted by Armageddon's play_ui_sound. Its stings
+-- (MUS_STING_*) are music's (step 12b): none is called from the ported screens yet.
+function rfg_play_audio(name)
+	if name == nil or name == "" then
+		return
+	end
+	if _GetAnyGlobalSilent("play_ui_sound") ~= nil then
+		play_ui_sound("RFG_" .. name)
+	end
 end
 
 function rfg_get_max_charges()		-- how many remote charges the player can have out, from the mod (0 without it)

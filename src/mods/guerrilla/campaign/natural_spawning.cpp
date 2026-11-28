@@ -42,6 +42,7 @@
 #include "handle_kinds.h"
 #include "liberation.h"
 #include "restricted_areas.h"
+#include "save.h"
 #include "tables.h"
 #include "world_objects.h"
 #include <math.h>
@@ -87,6 +88,16 @@ int Between(int low, int high) { return low + rand() % (high - low + 1); }
 // A Guerrilla timestamp: one never set counts as run out.
 bool RunOut(int until) { return until < 0 || GameTime() >= until; }
 
+// The entries completed (the campaign's save: "activity_spawn", "<district> <entry>" = 1).
+void ReadCompleted() {
+    for (size_t d = 0; d < g_entries.size(); ++d)
+        for (size_t i = 0; i < g_entries[d].size(); ++i) {
+            char key[32];
+            sprintf_s(key, "%u %u", static_cast<unsigned>(d), static_cast<unsigned>(i));
+            g_entries[d][i].completed = save::Int("activity_spawn", key, 0) != 0;
+        }
+}
+
 void ReadTable() {
     g_tableRead = true;
     std::vector<tables::Element> rows;
@@ -111,6 +122,7 @@ void ReadTable() {
     }
     rfa::LogDetail("activity_spawn.xtbl: %d natural spawns in %u districts%s", entries, static_cast<unsigned>(rows.size()),
                    unknown ? " (some name no kind of activity)" : "");
+    ReadCompleted();
 }
 
 // Whether any activity is in a state (other_activities_loading: 1, other_activities_starting: 3,
@@ -255,6 +267,25 @@ void SpawnLevelInit() {
     g_modalEndWait = g_safehouseWait = g_hintAt = -1;
     g_lastNode = kNone;
     g_lastMode = ModeNone;
+}
+
+void SpawnEntryCompleted(int district, Mode mode) {
+    if (!g_tableRead) ReadTable();
+    if (district < 0 || district >= static_cast<int>(g_entries.size())) return;
+    for (size_t i = 0; i < g_entries[district].size(); ++i) {
+        SpawnEntry& entry = g_entries[district][i];
+        if (entry.mode != mode || entry.completed) continue;
+        entry.completed = true;
+        char key[32];
+        sprintf_s(key, "%u %u", static_cast<unsigned>(district), static_cast<unsigned>(i));
+        save::SetInt("activity_spawn", key, 1);
+        rfa::LogDetail("activity_spawn.xtbl: district %d's %s entry %u completed", district, kNames[mode], static_cast<unsigned>(i));
+        return;
+    }
+}
+
+void SpawnReloadProgress() {
+    if (g_tableRead) ReadCompleted();
 }
 
 void SpawnModalEnded() { g_modalEndWait = GameTime() + Between(90000, 120000); }

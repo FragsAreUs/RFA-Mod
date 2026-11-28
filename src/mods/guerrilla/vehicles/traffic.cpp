@@ -46,6 +46,7 @@
 // 20 s after it was made (10 s if it's beyond the 260 m ring); any car 280 m away; its people first.
 #define RFA_MOD_NAME "guerrilla_vehicles"
 #include "rfa_mod.h"
+#include "rfa_guerrilla.h"
 #include "crews.h"
 #include "cars.h"
 #include <algorithm>
@@ -99,6 +100,8 @@ struct Pending {
 };
 std::vector<Pending> g_pending;
 int g_nextSpawn = 0;
+// Guerrilla's npc_set_ambient_vehicles_disabled (a script's: riding shotgun je_rs_06's): no new car while set.
+bool g_ambientDisabled = false;
 
 // A model of one of traffic's vehicle groups.
 BYTE* PickFromGroup(const std::string& group) {
@@ -865,8 +868,8 @@ void TrafficFrame() {
         }
         ++car;
     }
-    // A new car now and then, as Guerrilla's: every 250 to 500 ms.
-    if (now < g_nextSpawn) return;
+    // A new car now and then, as Guerrilla's: every 250 to 500 ms (none while a script has them off).
+    if (now < g_nextSpawn || g_ambientDisabled) return;
     g_nextSpawn = now + 250 + std::rand() % 250;
     if (const Zone* zone = TrafficZoneAt(at)) TrySpawn(player, *zone);
 }
@@ -915,4 +918,11 @@ void StartTraffic() {
         gv::StartSafehouses();
         gv::StartDropOff();
     }
+}
+
+// For guerrilla_campaign's script word npc_set_ambient_vehicles_disabled (vehicles_api.h).
+void GuerrillaVehicles_SetAmbientVehiclesDisabled(bool disabled) {
+    if (!guerrilla_vehicles::Running()) return;
+    if (g_ambientDisabled != disabled) rfa::LogDetail("Traffic: %s by a script (npc_set_ambient_vehicles_disabled)", disabled ? "no new cars" : "new cars again");
+    g_ambientDisabled = disabled;
 }

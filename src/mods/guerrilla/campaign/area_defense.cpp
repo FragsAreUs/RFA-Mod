@@ -54,6 +54,7 @@
 #include "save.h"
 #include "tables.h"
 #include "world_objects.h"
+#include "voices/voices_api.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -95,6 +96,7 @@ struct Site {
 };
 
 constexpr float kUseReach = 5.0f;          // the use prompt within 5 m of the start object (dist² < 25)
+constexpr float kLineAgain = 30.0f;  // ours, as riding shotgun's: the start line armed again past 30 m
 constexpr float kHereReach = 20.0f;        // the console says which one is here within 20 m (Guerrilla's start line)
 constexpr int kFleeMs = 10000;             // the out-of-ring timer
 constexpr int kSplashMs = 2000;            // won: the clean-up 2 s after VICTORY
@@ -510,6 +512,14 @@ protected:
                 offer_ = &site;
             }
         }
+        // activity_area_defense_play_start_voiceline (0x7A0B70, from player_is_near_area_defense_node's use prompt): its
+        // start line over the radio, once each time its prompt comes (again once the player was 30 m off).
+        if (lineSite_ && Distance2(lineSite_->start->pos, here) > kLineAgain * kLineAgain) lineSite_ = nullptr;
+        if (offer_ && offer_ != lineSite_) {
+            lineSite_ = offer_;
+            lineNumber_ = PickLineNumber();
+            PlayLine("start", "OFFCAM");
+        }
         const bool use = ButtonHeld(UseAction(g_localPlayer), g_localPlayer);
         if (use && !useDown_ && offer_) {
             const Site* site = offer_;
@@ -517,6 +527,22 @@ protected:
             StartAt(*site, "the use key at its start");
         }
         useDown_ = use;
+    }
+
+    // get_voice_line_handles (0x769D70): the lines "act_ad_%02dA_<kind>", the number at random (1-7, from 4 one more,
+    // from 8 two more: 1, 2, 3, 5, 6, 7 or 10), kept for the node's run. (Its other branch, 1-10, for a case not
+    // traced, is left out.)
+    static int PickLineNumber() {
+        int n = 1 + rand() % 7;
+        if (n >= 4) ++n;
+        if (n >= 8) n += 2;
+        return n < 1 ? 1 : n > 10 ? 10 : n;
+    }
+    void PlayLine(const char* kind, const char* persona) const {
+        char line[48];
+        sprintf_s(line, "act_ad_%02dA_%s", lineNumber_, kind);
+        const int id = GuerrillaVoices_Radio(line, persona, nullptr);
+        rfa::LogDetail("Area defense: radio line %s by %s%s", line, persona, id ? "" : ": not queued (the voices part off or the line unknown)");
     }
 
     // READY (do_frame_load_layers): the fade to black, then the start-up behind it.
@@ -665,6 +691,7 @@ private:
     // record_victory: the rewards in the player's district, the node completed; the clean-up 2 s later.
     void Win() {
         won_ = true;
+        PlayLine("win", "DRIVER");  // record_victory's (encourage1/2 in do_frame_active_running: when isn't traced yet)
         phase_ = Phase::WaitSplash;
         splashEndsAt_ = GameTime() + kSplashMs;
         stampEndsAt_ = GameTime() + kStampMs;
@@ -807,6 +834,8 @@ private:
 
     const Site* site_ = nullptr;
     const Site* offer_ = nullptr;
+    const Site* lineSite_ = nullptr;  // the site whose start line played (again once the player was 30 m off)
+    int lineNumber_ = 1;              // its lines' number (act_ad_NNA_)
     Phase phase_ = Phase::None;
     int level_ = -1;             // the stage running (-1 none yet)
     int vehicleKills_ = 0, humanKills_ = 0;

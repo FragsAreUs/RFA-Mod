@@ -18,6 +18,11 @@ bool PlayerInside();
 // people in (allow_ambient_peds) don't count (Guerrilla's test for its ambient NPCs).
 bool Inside(float x, float z, bool forAmbientPeople);
 
+// An area switched off or on (Guerrilla's object_restricted_area DISABLED: a mission's disable_restricted_area, a house
+// arrest's enable_restricted_areas RM 0x798330 for its layer's as they are made, and clean_house as it ends); false when
+// no area has that handle. A new world puts each back as restricted_areas.txt has it.
+bool SetDisabled(unsigned handle, bool disabled);
+
 // Where the player is, for the log: "at (x, y, z), in the EDF's restricted area 0x... (zone)", or "...,
 // N m from the EDF's restricted area 0x... (zone)" (the nearest one's edge).
 std::string PlayerPlace();

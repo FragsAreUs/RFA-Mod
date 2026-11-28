@@ -22,7 +22,7 @@
 //   come with house arrest and raids.)
 // - by the EDF, within Max_morale_lost_dist (30 m) of the player: a civilian
 //   EDF_killed_civilian_morale_delta (-2), HM_CIVILIAN_KILLED; a guerrilla EDF_killed_guerilla_morale_delta
-//   (-1), HM_GUERRILLA_KILLED (both ui_hud_weapon_icon_sm_skull). (Not while a raid runs, when raids come.)
+//   (-1), HM_GUERRILLA_KILLED (both ui_hud_weapon_icon_sm_skull); a guerrilla not while a raid runs.
 // The player's death (local_player_is_killed 0xA34620), out of a mission and not in a demolitions
 // master challenge: difficulty.xtbl's MENU_MORALE_PLAYER_DEATH (-2 .. -5), no message.
 // The numbers are Guerrilla's tweak_table.xtbl's (its own values when the table isn't there).
@@ -223,7 +223,11 @@ void LookAtBuildings() {
         }
         if (destroyed && !seen->second.destroyed) {
             seen->second.destroyed = true;
-            if (seen->second.listed) Destroyed(building, *seen->second.listed);
+            // set_game_destroyed RM 0x716E73: while riding shotgun's ride runs, a building destroyed counts for nothing
+            // (no propaganda, no destroyed table); the ride rebuilds what it damaged at its end.
+            if (seen->second.listed && !activities::RidingShotgunRunning()) Destroyed(building, *seen->second.listed);
+        } else if (!destroyed && seen->second.destroyed) {
+            seen->second.destroyed = false;  // rebuilt (world::restore_object): counted again if destroyed again
         }
     }
     if (!g_said && !g_seen.empty()) {
@@ -299,7 +303,8 @@ void HumanKilled(BYTE* victim, BYTE* attacker) {
     if (*reinterpret_cast<const int*>(attacker + kTeam) != kEdf) return;
     if (Distance(PositionOf(victim), PositionOf(player)) > g_moraleLostDistance) return;
     if (victimTeam == kCivilians) liberation::ChangeMorale(g_edfKilledCivilian, -1, "HM_CIVILIAN_KILLED", kSkull);
-    else if (victimTeam == kGuerrillas) liberation::ChangeMorale(g_edfKilledGuerrilla, -1, "HM_GUERRILLA_KILLED", kSkull);
+    // gfm_control_morale_human_killed RM 0x7AB894: a guerrilla the EDF kill costs nothing while a raid runs.
+    else if (victimTeam == kGuerrillas && !activities::RaidRunning()) liberation::ChangeMorale(g_edfKilledGuerrilla, -1, "HM_GUERRILLA_KILLED", kSkull);
 }
 
 void __cdecl Died(BYTE* damage) {

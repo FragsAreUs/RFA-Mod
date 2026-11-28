@@ -56,6 +56,13 @@ void GuerrillaPeople_DisableSafehouseVip(const char* character, int disable);
 // A squad sent out from its post: its leash is taken off, and with it the refusal of ways out of a guard post's box.
 void GuerrillaPeople_ReleaseLeash(unsigned long squadHandle);
 
+// A guard post made at run time (a roadblock's): its guard nodes, 8 numbers each (x y z, the facing's x and z, the scan's
+// left and right in degrees, the group), kept by the maker's key; a squad the maker made guards it (by its handle); the
+// post taken away (its guards let go).
+void GuerrillaPeople_AddGuardPost(unsigned long key, const float* nodes, int count);
+void GuerrillaPeople_GuardPostSquad(unsigned long squad, unsigned long key);
+void GuerrillaPeople_RemoveGuardPost(unsigned long key);
+
 // ---- Squad levels (squad_levels.cpp)
 
 // For guerrilla_campaign: a squad it made (by its handle) follows that progression set ("Reinforcement EDF" for the
@@ -65,3 +72,58 @@ void GuerrillaPeople_SquadSet(unsigned squad, const char* set);
 // The same for every squad made until it's called again with null or "" (for a squad whose members are made before
 // its maker has its handle).
 void GuerrillaPeople_NextSquadsSet(const char* set);
+
+// ---- One person at a time, for the campaign's activities (hostages.cpp): a house arrest's hostages, its body, its guards
+
+// Whether a character (its name in the game's characters: Torvald) is loaded, so a person of it can be made now.
+int GuerrillaPeople_CharacterLoaded(const char* character);
+// A person of a loaded character with no squad, at op (x y z, then the turn: right, up, forward), on a team (-1: its
+// own); its handle, or 0xFFFFFFFF when none was made (not loaded, not a character).
+unsigned long GuerrillaPeople_MakePerson(const char* character, const float* op, int team);
+// A person taken away now.
+void GuerrillaPeople_RemovePerson(unsigned long person);
+// A living person's team (Armageddon's set_team: the AI is told too).
+void GuerrillaPeople_SetTeam(unsigned long person, int team);
+// A living person's most hit points times factor, and full (a hostage's x 2.5).
+void GuerrillaPeople_SetHealthShare(unsigned long person, float factor);
+// A person tied up (1: kneeling, hands tied, held there) or let up (0).
+void GuerrillaPeople_TieUp(unsigned long person, int tied);
+// The informant's intro (Guerrilla's AI_SB_ACTIVITY_INTRO: custom_activity_intro_action): the person turns to target
+// and plays the animation action (by its name); 1 when it runs.
+int GuerrillaPeople_ActivityIntro(unsigned long person, unsigned long target, const char* animation);
+// Whether the intro still runs (the AI's behaviour is the intro's), and the intro stopped.
+int GuerrillaPeople_ActivityIntroRunning(unsigned long person);
+void GuerrillaPeople_ActivityIntroStop(unsigned long person);
+// The player's own one-off action by its name (Guerrilla's "free prisoner"), his weapon away while it plays.
+void GuerrillaPeople_PlayerAction(const char* action);
+// Whether a person was made by one of these squad nodes (human +0x1590), any of their living people fights target (its
+// combat target), and the squads their living people are in (up to most; how many written).
+int GuerrillaPeople_FromNodes(unsigned long person, const unsigned* nodes, int count);
+int GuerrillaPeople_FromNodesFighting(const unsigned* nodes, int count, unsigned long target);
+int GuerrillaPeople_SquadsFromNodes(const unsigned* nodes, int count, unsigned* squads, int most);
+
+// ---- Followers (followers.cpp): Guerrilla's escort squad, at most 4
+
+// A person follows the player (on foot, into free seats of his vehicle); intoSafehouse: it walks into a safehouse he
+// stands in and is then delivered. 1 added (or following already), 0 not (four follow, or it's dead or gone).
+int GuerrillaPeople_FollowerAdd(unsigned long person, int intoSafehouse);
+void GuerrillaPeople_FollowerRemove(unsigned long person);
+// A person's state as a follower: not one, on foot, riding (or getting in), delivered (walked into a safehouse; it
+// stays so for 20 s).
+enum { kFollowerNone = 0, kFollowerOnFoot = 1, kFollowerRiding = 2, kFollowerDelivered = 3 };
+int GuerrillaPeople_FollowerState(unsigned long person);
+// 1 when the player's vehicle has fewer seats than his living followers and him (Guerrilla's FIND A LARGER VEHICLE).
+int GuerrillaPeople_FollowerSeatsShort();
+// For guerrilla_campaign's vehicle rails: 1 when every living follower sits in that vehicle (or none follow).
+int GuerrillaPeople_FollowersAboard(unsigned long vehicleHandle);
+
+// ---- Step 12c (the voices session): restricted-area warnings and friendly fire's lines
+
+// For guerrilla_campaign's undercover rule (confront.cpp): whether the EDF take the player inside a restricted area for
+// hostile now: in a vehicle at once, on foot once Guerrilla's warnings (ext_res_warn1, then ext_res_warn2) have run
+// out; true while guerrilla_people isn't running, so the rule stays as it was.
+bool GuerrillaPeople_IntruderHostile();
+
+// For guerrilla_campaign's damage feed (voices.cpp): a person hit by another (any team; the player counts), so that
+// Guerrilla's friendly-fire lines (com_ally_fire_take_hit, _make_hit, _spot) and its congratulations know who did it.
+void GuerrillaPeople_HumanHit(const void* victim, const void* attacker);

@@ -88,8 +88,21 @@ public static class GuerrillaWorld
     /// across junctions).
     /// 14: the builder's new files in a folder for each part (guerrilla\world\, ... in overrides\build\pc\cache: see
     /// OverrideLayout), and the precache stored compressed.
+    /// 15: the couriers' managed layers (their routes, patrols and navpoints, their destinations' guard posts), their
+    /// routes in couriers.txt and their guard posts in guard_posts.txt, which guerrilla_campaign's courier reads.
+    /// 16: the house arrests' managed layers (their guards with their patrols and guard posts), their hostages, bodies,
+    /// guards, restricted areas, roadblocks and informants in house_arrest.txt, their scripts, their layers' restricted
+    /// areas in the campaign's restricted_areas.txt, and the informants' squads.
+    /// 17: the riding shotguns' managed layers (their rails' patrols and navpoints, VRail Spawn dummies, je_rs_02's guards,
+    /// je_rs_07's vehicle spawn nodes), their rails in riding_shotgun.txt, their scripts, every activity layer's roadblock
+    /// nodes in roadblocks.txt, the trigger regions their scripts break roads at.
+    /// 18: Guerrilla's cover nodes in cover_nodes.txt (each with its building's handle as placed) and its vehicles' cover
+    /// in vehicle_cover.txt, which guerrilla_cover reads (GuerrillaCover).
+    /// 19: the raids' managed layers (je_rd_, je_ro_: their boxes, squad nodes, guard nodes, patrols, turrets, vehicle
+    /// spawn nodes, Demolition dummies, trigger regions), raids.txt, their scripts; the Marauder raid routes (the patrols
+    /// flagged marauder_raid, placed with their navpoints) and marauder_raids.txt.
     /// </summary>
-    public const int Format = 14;
+    public const int Format = 19;
     // The effects' emitters the game holds (guerrilla_world makes its pool 6,600) and Armageddon's own files' (639 files).
     const int EmitterRoom = 6600, ArmageddonEmitters = 3457;
 
@@ -936,7 +949,11 @@ public static class GuerrillaWorld
         bool resourceWritten = GuerrillaSquads.EnsureSpawnResources(rfgTables, misc, modFolder);
         log($"People: the zones' spawn resources are {string.Join(", ", GuerrillaSquads.SpawnResources(rfgTables))} (rfg_Default where a zone has no human group)" +
             (resourceWritten ? " (written with the player only; building the people adds theirs)" : ""));
-        var patrolsIn = GuerrillaPopulation.Cap(guerrillaObjects.ToDictionary(z => z.Key, z => GuerrillaPopulation.Patrols(z.Value, peopleSquads, SquadsOf(z.Key))), out int patrolsLeftOut);
+        // The patrols with squads, and the Marauder raid routes (squadless, the campaign's night raids').
+        var patrolsIn = GuerrillaPopulation.Cap(guerrillaObjects.ToDictionary(z => z.Key, z => GuerrillaPopulation.Patrols(z.Value, peopleSquads, SquadsOf(z.Key))
+                                                                                                    .Concat(GuerrillaPopulation.MarauderRoutes(z.Value)).Distinct().ToList()),
+                                                out int patrolsLeftOut);
+        var marauderRouteLines = new List<string>(GuerrillaPopulation.MarauderRouteHead);
         log(peopleSquads.Count == 0 ? "People: none of Guerrilla's squads can be had with the people built so far, so no patrols placed"
             : $"People: {patrolsIn.Values.Sum(p => p.Count)} of Guerrilla's patrols placed" +
               (patrolsLeftOut > 0 ? $"; {patrolsLeftOut} left out to keep {GuerrillaPopulation.MostPatrols} patrols at most within each 3 x 3 block of zones" : ""));
@@ -979,6 +996,8 @@ public static class GuerrillaWorld
             "; The EDF's squad nodes as placed, for guerrilla_campaign's reinforcements (places on foot), written by the world build.",
             "; node <the squad node's handle as placed> <place x y z>",
         };
+        var coverLines = new List<string>();  // Guerrilla's cover nodes (GuerrillaCover), for guerrilla_cover
+        var coverCounts = new GuerrillaCover.Counts();
         var guardLines = new List<string>
         {
             "; Guerrilla's guard posts for guerrilla_people's guards.cpp (its guard post AI), written by the world build.",
@@ -999,6 +1018,7 @@ public static class GuerrillaWorld
         int ambushNodesPlaced = 0, ambushRiding = 0, ambushRegionsWritten = 0;
         // The squads the zones name, for the people build (GuerrillaSquads.PlacedList): it writes only the district
         // versions placed, as the game keeps few squads.
+        List<string> informantLines = [];  // the house arrests' informants (GuerrillaHouseArrest), written after their layers
         {
             var placedSquads = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (zone, handles) in patrolsIn)
@@ -1012,6 +1032,12 @@ public static class GuerrillaWorld
                     foreach (var (_, squad) in onFoot.Concat(riding)) placedSquads.Add(squad);
             foreach (var (_, nodes) in storyIn)
                 foreach (var node in nodes) placedSquads.Add(node.Squad);
+            // The couriers' squads and their destinations' guards, the house arrests' guards (their managed layers).
+            foreach (string squad in GuerrillaActivityLayers.SquadsNamed(activityLayers, zone => SquadsOf(zone))) placedSquads.Add(squad);
+            // The house arrests' informants (GuerrillaHouseArrest: civilian_squad_1, guerilla_squad_1 by a safehouse, marauder_squad_1).
+            informantLines = GuerrillaHouseArrest.InformantLines(guerrillaObjects, activityLayers.Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                                                                 zone => SquadsOf(zone), out var informantSquads);
+            foreach (string squad in informantSquads) placedSquads.Add(squad);
             Directory.CreateDirectory(modFolder);
             File.WriteAllLines(Path.Combine(modFolder, GuerrillaSquads.PlacedList), placedSquads);
             log($"People: the zones name {placedSquads.Count} squads ({placedSquads.Count(s => s.StartsWith("rfg_", StringComparison.OrdinalIgnoreCase))} district versions)");
@@ -1109,12 +1135,13 @@ public static class GuerrillaWorld
             PlayerStart(zoneFile);
             // The destructible objects, attached and linked as in Guerrilla's zone.
             byte[] links = [];
+            var moverHandles = new Dictionary<uint, uint>();  // Guerrilla's handle → as placed (the cover nodes under them)
             if (propsIn[(col, row)].Count > 0)
             {
                 var taken = new HashSet<uint>(zoneFile.Objects.Select(o => o.Handle));
                 (var movers, links) = GuerrillaMovers.Convert(propsIn[(col, row)], guerrillaObjects[(col, row)], schema,
                                                                PropsOf, GameplayProps, LodProps,
-                                                               chunk => BitConverter.ToUInt32(chunkFiles[chunk].Header, 0x24), taken);
+                                                               chunk => BitConverter.ToUInt32(chunkFiles[chunk].Header, 0x24), taken, moverHandles);
                 foreach (var mover in movers) zoneFile.Insert(zoneFile.Objects.Count, mover);
                 // Objects whose saved anchor data Guerrilla left stale (the game shows "out of date anchor data" for
                 // those without a correction of ours: GuerrillaAnchorFixes).
@@ -1125,6 +1152,9 @@ public static class GuerrillaWorld
                         (stale.Any(s => s.Fix == null) ? $"; still stale, the game warns: " + string.Join(", ", stale.Where(s => s.Fix == null)
                             .Select(s => $"{s.Object.Handle:X8} {Path.GetFileNameWithoutExtension(s.Object.Text("chunk_name") ?? "")}")) : ""));
             }
+            // Guerrilla's cover nodes, each with its building as placed above (see GuerrillaCover).
+            if (guerrillaObjects.TryGetValue((col, row), out var rfgCoverZone))
+                coverLines.AddRange(GuerrillaCover.NodeLines(rfgCoverZone, h => moverHandles.TryGetValue(h, out uint placed) ? placed : null, coverCounts));
             // Guerrilla's ladders, each on its building placed above (see GuerrillaLadders).
             if (guerrillaObjects.TryGetValue((col, row), out var rfgLadderZone))
             {
@@ -1180,7 +1210,7 @@ public static class GuerrillaWorld
                     .Where(z => navigation.TryGetValue(z, out var n) && n.People != null).Select(z => (z, navigation[z].People!)).ToList();
                 var people = GuerrillaPopulation.Convert(rfgZone, patrolsHere, standingHere, SquadsOf((col, row)), schema, taken, PlacedMover,
                                                          GuerrillaPopulation.CellFinder(peopleLayers),
-                                                         GuerrillaPopulation.CellFinder(peopleLayers, float.PositiveInfinity), out var nodalCount);
+                                                         GuerrillaPopulation.CellFinder(peopleLayers, float.PositiveInfinity), out var nodalCount, marauderRouteLines);
                 nodalOnOwnCell += nodalCount.OnOwnCell;
                 nodalOnNearestCell += nodalCount.OnNearestCell;
                 nodalWithoutCell += nodalCount.WithoutCell;
@@ -1312,7 +1342,15 @@ public static class GuerrillaWorld
         File.WriteAllLines(Path.Combine(modFolder, "ambush_regions.txt"), ambushLines);
         File.WriteAllLines(Path.Combine(modFolder, "story_nodes.txt"), storyLines);
         File.WriteAllLines(Path.Combine(modFolder, "guard_posts.txt"), guardLines);
+        File.WriteAllLines(Path.Combine(modFolder, "marauder_raids.txt"), marauderRouteLines);
+        log($"Marauder raids: {marauderRouteLines.Count(l => l.StartsWith("route ", StringComparison.Ordinal))} routes in marauder_raids.txt");
         File.WriteAllLines(Path.Combine(modFolder, "reinforcement_nodes.txt"), reinforcementLines);
+        File.WriteAllLines(Path.Combine(modFolder, GuerrillaCover.NodesFile), GuerrillaCover.NodesHeader().Concat(coverLines));
+        var vehicleCover = GuerrillaCover.VehicleLines(rfgTables, out int coverChassis, out int coverVehicleNodes);
+        File.WriteAllLines(Path.Combine(modFolder, GuerrillaCover.VehiclesFile), vehicleCover);
+        log($"Cover: {coverCounts.Nodes} of Guerrilla's cover nodes written to {GuerrillaCover.NodesFile} ({coverCounts.UnderMovers} under a building or other mover, " +
+            $"{coverCounts.Free} under nothing; {coverCounts.ParentNotPlaced} left out, their mover not placed; {coverCounts.Unreadable} unreadable), " +
+            $"and {coverVehicleNodes} vehicle cover nodes of {coverChassis} chassis to {GuerrillaCover.VehiclesFile} (guerrilla_cover)");
         log($"People: {reinforcementLines.Count(l => l.StartsWith("node "))} of the EDF's squad nodes placed written to reinforcement_nodes.txt (places for its reinforcements on foot)");
         log($"People: {storyNodesPlaced} of Guerrilla's story people's squad nodes at the safehouses placed and written to story_nodes.txt " +
             $"({storyLines.Count(l => l.StartsWith("special "))} special NPCs', {storyLines.Count(l => l.StartsWith("vip "))} VIPs'; held for guerrilla_people's story.cpp)");
@@ -1399,8 +1437,17 @@ public static class GuerrillaWorld
         // Guerrilla's activities' managed layers (the demolitions masters' barrels, propane tanks, ammo boxes, walkers and
         // turret) as Armageddon's: see GuerrillaActivityLayers.
         foreach (string line in GuerrillaActivityLayers.Write(activityLayers, game, overrides, modFolder, schema, PropsOf, GameplayProps, LodProps,
-                     chunk => chunkFiles.TryGetValue(chunk, out var built) ? (uint?)BitConverter.ToUInt32(built.Header, 0x24) : null, pickupItems, pickupWeapons))
+                     chunk => chunkFiles.TryGetValue(chunk, out var built) ? (uint?)BitConverter.ToUInt32(built.Header, 0x24) : null, pickupItems, pickupWeapons,
+                     zone => SquadsOf(zone)))
             log("Activity layers: " + line);
+        // The house arrests' informants, after their layers' lines (GuerrillaActivityLayers wrote the file).
+        File.AppendAllLines(Path.Combine(modFolder, GuerrillaHouseArrest.ListFile), informantLines.Concat(GuerrillaHouseArrest.GroupLines(activityLayers, GuerrillaDistricts.Groups(rfgTables))));
+        // The trigger regions the activities' scripts break roads at (GuerrillaActivityLayers.RoadRegionLines).
+        var roadRegions = GuerrillaActivityLayers.RoadRegionLines(activityLayers, guerrillaObjects);
+        File.WriteAllLines(Path.Combine(modFolder, GuerrillaActivityLayers.RoadRegionsFile), roadRegions);
+        log($"Road regions: {roadRegions.Count - 1} trigger regions the activities' scripts break roads at, in {GuerrillaActivityLayers.RoadRegionsFile}");
+        log($"House arrests: {informantLines.Count} informants' start objects in {GuerrillaHouseArrest.ListFile} " +
+            $"({informantLines.Count(l => l.Split(' ')[4] != "-")} by a safehouse, a guerrilla)");
         // Guerrilla's districts (the territory, an override of Armageddon's table) and a time of day for each.
         var rfgMisc = Packfile.Open(Path.Combine(rfgCache, "misc.vpp_pc"));
         var (territories, districts) = GuerrillaTerritory.Build(Packfile.Open(Path.Combine(cache, "table.vpp_pc")), rfgMisc, World);

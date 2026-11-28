@@ -345,6 +345,70 @@ void Install(const Word* words, size_t count) {
     g_wordCount = count;
 }
 
+// ---- Managed groups (script_engine.h). The script pool (0x25274FC, an object pool with lists): its first in a list
+// (0x917780, thiscall: the list), the one after (0x7ACE50, thiscall: a script), a script moved to a list (0x9176D0,
+// thiscall: the script, the list; it holds the pool's lock itself, and gives the one after the script in its old
+// list). The pool's lock is its first word, held as the game's own loops hold it (0x916000: a guard made by 0x427E50,
+// thiscall: the lock, lock now; left by 0x427EB0); script_free_script (0x915990, cdecl) holds it too (it can be
+// entered again by the same thread). A script's group handle is its +0x20 (-1 for none).
+namespace {
+void* const kScriptPool = reinterpret_cast<void*>(0x25274FC);
+constexpr int kRunningList = 0, kFiredList = 1, kGroupList = 2;
+constexpr DWORD kScriptGroup = 0x20;
+using PoolFirstFn = BYTE*(__fastcall*)(void* pool, void* unused, int list);
+using PoolNextFn = BYTE*(__fastcall*)(void* pool, void* unused, BYTE* script);
+using PoolMoveFn = BYTE*(__fastcall*)(void* pool, void* unused, BYTE* script, int list);
+auto const PoolFirst = reinterpret_cast<PoolFirstFn>(0x917780);
+auto const PoolNext = reinterpret_cast<PoolNextFn>(0x7ACE50);
+auto const PoolMove = reinterpret_cast<PoolMoveFn>(0x9176D0);
+auto const FreeScript = reinterpret_cast<void(__cdecl*)(BYTE* script)>(0x915990);
+auto const GroupHandle = reinterpret_cast<int(__cdecl*)(const char* name)>(0x913830);
+struct PoolGuard {
+    BYTE locked;
+    void* lock;
+};
+using GuardEnterFn = void(__fastcall*)(PoolGuard* guard, void* unused, void* lock, bool now);
+using GuardLeaveFn = void(__fastcall*)(PoolGuard* guard, void* unused);
+auto const GuardEnter = reinterpret_cast<GuardEnterFn>(0x427E50);
+auto const GuardLeave = reinterpret_cast<GuardLeaveFn>(0x427EB0);
+
+// The scripts of a group in a list, gathered under the pool's lock.
+std::vector<BYTE*> OfGroup(int list, int group) {
+    std::vector<BYTE*> found;
+    PoolGuard guard{};
+    GuardEnter(&guard, nullptr, *reinterpret_cast<void**>(kScriptPool), true);
+    for (BYTE* script = PoolFirst(kScriptPool, nullptr, list); script; script = PoolNext(kScriptPool, nullptr, script))
+        if (*reinterpret_cast<const int*>(script + kScriptGroup) == group) found.push_back(script);
+    GuardLeave(&guard, nullptr);
+    return found;
+}
+}  // namespace
+
+bool LoadFile(const char* file) {
+    if (!g_loadScript) return false;
+    return LoadScript(file) != 0;  // as the game reads it (the words installed first)
+}
+
+int ActivateGroup(const char* group) {
+    const int handle = GroupHandle(group);
+    if (handle == -1) return -1;
+    const std::vector<BYTE*> waiting = OfGroup(kGroupList, handle);
+    for (BYTE* script : waiting) PoolMove(kScriptPool, nullptr, script, kRunningList);
+    return static_cast<int>(waiting.size());
+}
+
+int TerminateGroup(const char* group) {
+    const int handle = GroupHandle(group);
+    if (handle == -1) return -1;
+    int freed = 0;
+    for (int list : {kRunningList, kFiredList, kGroupList})
+        for (BYTE* script : OfGroup(list, handle)) {
+            FreeScript(script);
+            ++freed;
+        }
+    return freed;
+}
+
 bool HookScriptReader() {
     g_loadScript = reinterpret_cast<LoadScriptFn>(rfa::HookFunction(kLoadScript, kLoadScriptPrologue, reinterpret_cast<void*>(&LoadScript)));
     if (!g_loadScript) return false;

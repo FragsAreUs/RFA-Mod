@@ -66,6 +66,22 @@ public static class GuerrillaPopulation
     /// The patrols (by handle) of a zone whose squad is one of <paramref name="squads"/> (by the name
     /// <paramref name="squadFor"/> gives Guerrilla's: a civilian or guerrilla squad's version for the zone's group).
     /// </summary>
+    /// <summary>
+    /// Guerrilla's Marauder raid routes: the zone's patrols flagged marauder_raid (marauder_raid_do_frame RM 0x7B49D0 sends a
+    /// marauder_squad_4 on the nearest at night; they have no squad of their own). Placed with their navpoints as the
+    /// patrols are (<see cref="Convert"/>), and listed for the campaign (marauder_raids.txt).
+    /// </summary>
+    public static List<uint> MarauderRoutes(IReadOnlyDictionary<uint, GuerrillaZoneObject> zone) =>
+        [.. zone.Values.Where(IsMarauderRoute).Select(o => o.Handle)];
+    static bool IsMarauderRoute(GuerrillaZoneObject o) => o.ClassHash == Patrol && o.Value("marauder_raid") is { Length: > 0 } v && v[0] != 0;
+
+    /// <summary>marauder_raids.txt's head.</summary>
+    public static readonly string[] MarauderRouteHead =
+    [
+        "; Guerrilla's Marauder raid routes (patrols flagged marauder_raid), for the guerrilla_campaign mod (written by editor\\GuerrillaBuilder.exe with the world).",
+        "; route <patrol, as placed> <zone col> <zone row>, then node x y z for each of its navpoints",
+    ];
+
     public static List<uint> Patrols(IReadOnlyDictionary<uint, GuerrillaZoneObject> zone, IReadOnlySet<string> squads, Func<string, string> squadFor) =>
         [.. zone.Values.Where(o => o.ClassHash == Patrol && SquadOf(zone, o) is { } squad && squads.Contains(squadFor(squad.Text("squad_def") ?? ""))).Select(o => o.Handle)];
 
@@ -524,7 +540,7 @@ public static class GuerrillaPopulation
     public static List<ZoneObject> Convert(IReadOnlyDictionary<uint, GuerrillaZoneObject> zone, IReadOnlyList<uint> patrols,
                                            IReadOnlyList<(uint Handle, string Squad)> standing, Func<string, string> squadFor, ZoneSchema schema, ISet<uint> taken,
                                            Func<uint, ZoneObject?> placedMover, Func<Vector3, (ulong Handle, float Off)?> cellAt,
-                                           Func<Vector3, (ulong Handle, float Off)?> pedestrianCellAt, out NodalCount nodal)
+                                           Func<Vector3, (ulong Handle, float Off)?> pedestrianCellAt, out NodalCount nodal, List<string>? routeLines = null)
     {
         nodal = default;
         nodal.Cells = [];
@@ -533,11 +549,22 @@ public static class GuerrillaPopulation
         var reached = new HashSet<uint>();
         var squads = new List<GuerrillaZoneObject>();
         var placedPatrols = new List<GuerrillaZoneObject>();
+        var routes = new List<GuerrillaZoneObject>();  // Marauder raid routes: patrols with no squad
+        var routeNavpoints = new Dictionary<uint, List<GuerrillaZoneObject>>();
         foreach (uint handle in patrols)
         {
-            if (!zone.TryGetValue(handle, out var patrol) || SquadOf(zone, patrol) is not { } squad) continue;
-            placedPatrols.Add(patrol);
-            squads.Add(squad);
+            if (!zone.TryGetValue(handle, out var patrol)) continue;
+            if (SquadOf(zone, patrol) is { } squad)
+            {
+                placedPatrols.Add(patrol);
+                squads.Add(squad);
+            }
+            else if (IsMarauderRoute(patrol))
+            {
+                routes.Add(patrol);
+                routeNavpoints[patrol.Handle] = [];
+            }
+            else continue;
             var queue = new Queue<uint>();
             if (Handle(patrol.Value("patrol_start")) is { } start) queue.Enqueue(start);
             while (queue.Count > 0)
@@ -545,6 +572,7 @@ public static class GuerrillaPopulation
                 uint h = queue.Dequeue();
                 if (!zone.TryGetValue(h, out var navpoint) || navpoint.ClassHash != Navpoint || !reached.Add(h)) continue;
                 navpoints.Add(navpoint);
+                if (routeNavpoints.TryGetValue(patrol.Handle, out var own)) own.Add(navpoint);
                 foreach (uint next in Handles(navpoint.Value("obj_links"))) queue.Enqueue(next);
             }
         }
@@ -574,7 +602,7 @@ public static class GuerrillaPopulation
 
         // Handles: Guerrilla's, unless taken.
         var handleOf = new Dictionary<uint, uint>();
-        foreach (var o in navpoints.Concat(placedPatrols).Concat(squads).Concat(guardBoxes.Keys).Concat(standingNodes))
+        foreach (var o in navpoints.Concat(placedPatrols).Concat(routes).Concat(squads).Concat(guardBoxes.Keys).Concat(standingNodes))
         {
             uint handle = o.Handle;
             while (!taken.Add(handle)) handle = (handle & 0xFFFF0000) | ((handle + 1) & 0xFFFF);
@@ -696,6 +724,25 @@ public static class GuerrillaPopulation
             squadObject.Sibling = squadObject.Child = None;
             objects.Add(squadObject);
         }
+        // The Marauder raid routes: the patrol alone (the campaign's night raid sends its squad on it).
+        foreach (var route in routes)
+        {
+            var routeProperties = PatrolOrder.Select(name => name switch
+            {
+                "patrol_start" => Own(route, name, BitConverter.GetBytes(Handle(route.Value(name)) is { } s ? Moved(s) : None)),
+                _ when route.Properties.ContainsKey(NameHashes.PropertyHash(name)) => Own(route, name),
+                _ => Default("object_patrol", name),
+            });
+            var routeObject = Make(route, routeProperties);
+            routeObject.Parent = routeObject.Sibling = routeObject.Child = None;
+            objects.Add(routeObject);
+            if (routeLines == null) continue;
+            routeLines.Add($"route {handleOf[route.Handle]:X8}");
+            foreach (var n in routeNavpoints[route.Handle])
+                if (n.Value("just_pos") is { Length: >= 12 } p)
+                    routeLines.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "node {0:0.##} {1:0.##} {2:0.##}", BitConverter.ToSingle(p, 0),
+                                                 BitConverter.ToSingle(p, 4), BitConverter.ToSingle(p, 8)));
+        }
         // Each guard post's box as Guerrilla's (its place, orientation and extent), before the nodes under it.
         var boxOfNode = new Dictionary<uint, uint>();
         foreach (var (box, nodes) in guardBoxes)
@@ -743,6 +790,129 @@ public static class GuerrillaPopulation
             _ => Default("object_squad_spawn_node", name),
         });
     }
+
+    /// <summary>
+    /// The people's objects of one layer of an activity's managed layer set (Guerrilla's couriers, je_cu_NN, and house
+    /// arrests, je_ha_NN), as Armageddon's, keeping Guerrilla's handles (the layer's own, in <paramref name="taken"/>):
+    ///   - each patrol (the courier's route: nothing under it, as the activity puts the courier's squad on it with PATROL
+    ///     orders, activity_initialize RM 0x7B1E00; a house arrest guards' route: their squad node under it, with Patrol
+    ///     orders), patrol_start kept if <paramref name="setHandles"/> has it;
+    ///   - every navpoint, as Guerrilla's (version 3), its links to any object of the set kept (a route runs through the
+    ///     set's layers, one a zone);
+    ///   - each guard post's box (<see cref="GuardBoxOf"/>) with its squad nodes under it, and any other squad node, its
+    ///     squad by <paramref name="squadFor"/> and Guerrilla's orders as the zones' standing squads get them
+    ///     (<see cref="Orders"/>). Guard nodes aren't made (Armageddon's object_guard_node is editor-only): the boxes go
+    ///     to guard_posts.txt with them (<see cref="GuardPostLines"/>, by <paramref name="boxes"/>: each box's handle as
+    ///     placed, the same).
+    /// </summary>
+    public static List<ZoneObject> LayerPeople(IReadOnlyDictionary<uint, GuerrillaZoneObject> layer, IReadOnlySet<uint> setHandles, Func<string, string> squadFor,
+                                               ZoneSchema schema, ISet<uint> taken, out Dictionary<uint, uint> boxes)
+    {
+        boxes = [];
+        var made = new List<ZoneObject>();
+        void Take(GuerrillaZoneObject o)
+        {
+            if (!taken.Add(o.Handle)) throw new InvalidDataException($"the handle {o.Handle:X8} is another object's");
+        }
+        ZoneObject MakeDetached(GuerrillaZoneObject o, IEnumerable<NewProperty> properties)
+        {
+            var obj = ZoneObject.Create(o.ClassHash, o.Handle, o.Number, o.BoundsMin, o.BoundsMax, [.. properties], 0);
+            obj.Parent = obj.Sibling = obj.Child = None;
+            return obj;
+        }
+        NewProperty OwnOf(GuerrillaZoneObject o, string name, byte[]? value = null)
+        {
+            var (type, raw) = o.Properties.TryGetValue(NameHashes.PropertyHash(name), out var p) ? p : throw new InvalidDataException($"a {name} is missing");
+            return new NewProperty(type, NameHashes.PropertyHash(name), value ?? raw);
+        }
+        NewProperty DefaultOf(string className, string name)
+        {
+            var property = schema.Class(className)?.Property(name) ?? throw new InvalidDataException($"the schema's {className} has no {name}");
+            return new NewProperty(property.ZoneType, NameHashes.PropertyHash(property.ZoneName),
+                                   property.DefaultValue() ?? throw new InvalidDataException($"the schema has no default for {className}'s {name}"));
+        }
+
+        foreach (var navpoint in layer.Values.Where(o => o.ClassHash == Navpoint))
+        {
+            Take(navpoint);
+            var links = Handles(navpoint.Value("obj_links")).Where(setHandles.Contains).ToList();
+            var properties = new List<NewProperty> { OwnOf(navpoint, "just_pos"), OwnOf(navpoint, "navpoint_data") };
+            if (links.Count > 0) properties.Add(OwnOf(navpoint, "obj_links", [.. links.SelectMany(BitConverter.GetBytes)]));
+            made.Add(MakeDetached(navpoint, properties));
+        }
+        // A patrol's squad (a squad node under it: a house arrest's guards walking their route) stays under it with
+        // Patrol orders, as the zones' patrols are made (Convert).
+        var patrolOfNode = new Dictionary<uint, uint>();
+        foreach (var patrol in layer.Values.Where(o => o.ClassHash == Patrol))
+        {
+            Take(patrol);
+            var patrolObject = MakeDetached(patrol, PatrolOrder.Select(name => name switch
+            {
+                "patrol_start" => OwnOf(patrol, name, BitConverter.GetBytes(Handle(patrol.Value(name)) is { } s && setHandles.Contains(s) ? s : None)),
+                _ when patrol.Properties.ContainsKey(NameHashes.PropertyHash(name)) => OwnOf(patrol, name),
+                _ => DefaultOf("object_patrol", name),
+            }));
+            if (SquadOf(layer, patrol) is { } walking)
+            {
+                patrolObject.Child = walking.Handle;
+                patrolOfNode[walking.Handle] = patrol.Handle;
+            }
+            made.Add(patrolObject);
+        }
+        var nodes = layer.Values.Where(o => o.ClassHash == SquadNode).ToList();
+        var nodesOfBox = nodes.Select(n => (Node: n, Box: GuardBoxOf(layer, n))).Where(x => x.Box != null)
+                              .GroupBy(x => x.Box!.Handle).ToDictionary(g => g.First().Box!, g => g.Select(x => x.Node).ToList());
+        // Every guard post's box, with or without squads under it: a courier's script sends him to defend one
+        // (courier_exit_and_defend names the box at his destination, je_cu_04, 05, 06, 07, 09, 10).
+        foreach (var box in layer.Values.Where(o => o.ClassHash == Box))
+            if (!nodesOfBox.ContainsKey(box) && HasGuardNodes(layer, box)) nodesOfBox[box] = [];
+        var boxOfNode = new Dictionary<uint, (uint Box, uint Next)>();
+        foreach (var (box, under) in nodesOfBox)
+        {
+            Take(box);
+            var boxObject = MakeDetached(box, BoxOrder.Select(name => OwnOf(box, name)));
+            boxObject.Child = under.Count > 0 ? under[0].Handle : None;
+            made.Add(boxObject);
+            boxes[box.Handle] = box.Handle;
+            for (int i = 0; i < under.Count; i++) boxOfNode[under[i].Handle] = (box.Handle, i + 1 < under.Count ? under[i + 1].Handle : None);
+        }
+        foreach (var node in nodes)
+        {
+            Take(node);
+            bool walks = patrolOfNode.ContainsKey(node.Handle);
+            string orders = walks ? "Patrol" : Orders(node.Text("default_orders"));
+            var squadObject = MakeDetached(node, SquadNodeOrder.Select(name => name switch
+            {
+                "default_orders" => new NewProperty(ZoneProperty.TextType, NameHashes.PropertyHash(name), Text(orders)),
+                "squad_def" => new NewProperty(ZoneProperty.TextType, NameHashes.PropertyHash(name), Text(squadFor(node.Text("squad_def") ?? ""))),
+                "vehicle_type" when node.Value("squad_vehicle")?.Any(b => b != 0) == true && node.Text(name)?.Trim() is { Length: > 0 } group =>
+                    new NewProperty(ZoneProperty.TextType, NameHashes.PropertyHash(name), Text(GuerrillaVehiclePlaces.GroupPrefix + group)),
+                _ when ArmageddonsOwn.TryGetValue(name, out var own) => new NewProperty(ZoneProperty.TextType, NameHashes.PropertyHash(name), Text(own)),
+                _ when SquadNodeOwn.Contains(name) && node.Properties.ContainsKey(NameHashes.PropertyHash(name)) => OwnOf(node, name),
+                _ => DefaultOf("object_squad_spawn_node", name),
+            }));
+            if (walks) squadObject.Parent = patrolOfNode[node.Handle];
+            else if (boxOfNode.TryGetValue(node.Handle, out var under))
+            {
+                squadObject.Parent = under.Box;
+                squadObject.Sibling = under.Next;
+            }
+            made.Add(squadObject);
+        }
+        return made;
+    }
+
+    /// <summary>Whether a bounding box holds guard nodes (a guard post's).</summary>
+    static bool HasGuardNodes(IReadOnlyDictionary<uint, GuerrillaZoneObject> objects, GuerrillaZoneObject box)
+    {
+        for (uint h = box.Child; h != None && objects.TryGetValue(h, out var child); h = child.Sibling)
+            if (child.ClassHash == GuardNode) return true;
+        return false;
+    }
+
+    /// <summary>The squads (Guerrilla's names) the squad nodes of a layer name.</summary>
+    public static IEnumerable<string> LayerSquads(IEnumerable<GuerrillaZoneObject> layer) =>
+        layer.Where(o => o.ClassHash == SquadNode).Select(o => o.Text("squad_def")?.Trim() ?? "").Where(s => s.Length > 0);
 
     /// <summary>
     /// A standing squad's orders by Armageddon's names: Guerrilla's zones use Default (Armageddon's Standard: a squad

@@ -37,8 +37,11 @@ public sealed class GuerrillaVoices
     readonly Dictionary<uint, string> soundBankNames = [];
     readonly Dictionary<string, (byte[] Data, string[] WaveBanks)> soundBanks = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, byte[]> waveBanks = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<uint, int> firstVariationOfLine = [];
+    readonly List<uint> subtitleKeyOfVariation = [];
+    readonly Dictionary<uint, string> subtitles = [];
 
-    GuerrillaVoices(string persona, Packfile voices, byte[] lines, byte[] cueFile)
+    GuerrillaVoices(string persona, Packfile voices, byte[] lines, byte[] cueFile, byte[]? strings)
     {
         Persona = persona;
         this.voices = voices;
@@ -49,6 +52,26 @@ public sealed class GuerrillaVoices
             uint key = BitConverter.ToUInt32(lines, at + 12 * i);
             cueOfLine[key] = BitConverter.ToUInt16(lines, at + 12 * i + 4);
             variationsOfLine[key] = Math.Max(1, BitConverter.ToInt32(lines, at + 12 * i + 8));
+            firstVariationOfLine[key] = BitConverter.ToUInt16(lines, at + 12 * i + 4);
+        }
+        // The variations' table (its count +0x4C, its place +0x58): 12 bytes each, a cue's CRC, the subtitle's key
+        // (a key in the persona's le_strings) and its lip sync (0xFFFF none). Checked on OFFCAM and GMM01.
+        int variationCount = BitConverter.ToInt32(lines, 0x4C), variationsAt = BitConverter.ToInt32(lines, 0x58);
+        if (variationCount > 0 && variationsAt > 0 && variationsAt + 12L * variationCount <= lines.Length)
+            for (int i = 0; i < variationCount; i++) subtitleKeyOfVariation.Add(BitConverter.ToUInt32(lines, variationsAt + 12 * i + 4));
+        // le_strings: magic 0xA84C7F73, version 2 (u16), the count (u16 at +6); entries from +10, each its key, its
+        // length in bytes (u16) and its UTF-16 text, the next entry on a 4-byte boundary of the file.
+        if (strings != null && strings.Length >= 10 && BitConverter.ToUInt32(strings, 0) == 0xA84C7F73)
+        {
+            int stringCount = BitConverter.ToUInt16(strings, 6), pos = 10;
+            for (int i = 0; i < stringCount && pos + 6 <= strings.Length; i++)
+            {
+                uint key = BitConverter.ToUInt32(strings, pos);
+                int length = BitConverter.ToUInt16(strings, pos + 4);
+                if (pos + 6 + length > strings.Length) break;
+                subtitles[key] = Encoding.Unicode.GetString(strings, pos + 6, length).TrimEnd('\0');
+                pos = (pos + 6 + length + 3) & ~3;
+            }
         }
         if (Encoding.ASCII.GetString(cueFile, 0, 8) != "VFDPPC  ") throw new InvalidDataException($"{persona}'s vfdvp_pc isn't a persona's cue list");
         int cueCount = BitConverter.ToUInt16(cueFile, 0x0A);
@@ -74,7 +97,8 @@ public sealed class GuerrillaVoices
         var container = archive.OpenContainer(entry);
         string lower = persona.ToLowerInvariant();
         if (container.Find(lower + ".rfgvp_pc") is not { } lines || container.Find(lower + ".vfdvp_pc") is not { } cueFile) return null;
-        return new GuerrillaVoices(persona, Packfile.Open(voicesFile), container.Read(lines), container.Read(cueFile));
+        byte[]? strings = container.Find(lower + ".le_strings") is { } text ? container.Read(text) : null;
+        return new GuerrillaVoices(persona, Packfile.Open(voicesFile), container.Read(lines), container.Read(cueFile), strings);
     }
 
     /// <summary>The persona's line of this name (its first variation), or null if it has none.</summary>
@@ -95,6 +119,21 @@ public sealed class GuerrillaVoices
         int count = variationsOfLine.GetValueOrDefault(key, 1);
         return [.. Enumerable.Range(first, count).Where(c => c < cues.Count).Select(c => LineOfCue(lineName, c))];
     }
+
+    /// <summary>
+    /// The subtitle keys of the line's variations, in the order of <see cref="Variations"/> (0 where a variation has
+    /// none); empty if the persona hasn't the line.
+    /// </summary>
+    public IReadOnlyList<uint> SubtitleKeys(string lineName)
+    {
+        uint key = GuerrillaSounds.Crc(lineName.ToLowerInvariant());
+        if (!firstVariationOfLine.TryGetValue(key, out int first)) return [];
+        int count = variationsOfLine.GetValueOrDefault(key, 1);
+        return [.. Enumerable.Range(first, count).Select(v => v < subtitleKeyOfVariation.Count ? subtitleKeyOfVariation[v] : 0u)];
+    }
+
+    /// <summary>A subtitle's text (English, from the persona's le_strings), or null.</summary>
+    public string? Subtitle(uint key) => subtitles.TryGetValue(key, out string? text) ? text : null;
 
     Line LineOfCue(string lineName, int cue)
     {

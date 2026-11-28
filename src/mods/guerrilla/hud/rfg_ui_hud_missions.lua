@@ -1,6 +1,7 @@
 -- Red Faction: Guerrilla's corner panel for its missions and activities in Armageddon's Guerrilla world: while an
 -- activity runs, its icon and name, what to do, and its own parts (demolitions master: the time left, or so far, and the
--- building's structure: UNSTABLE, CRITICAL). Nothing shows while none runs. Below it, the diversions: the free activities
+-- building's structure: UNSTABLE, CRITICAL; a courier: the metres to him and, out of range, the seconds left), and the
+-- stamp after a run (COMPLETE, FAILED, ESCAPED). Nothing shows while none runs. Below it, the diversions: the free activities
 -- that run (killing spree: KILLING SPREE STARTED, then the kills; ENDED once it's over).
 --
 -- Part of the guerrilla_hud mod. The document this drives, rfg_ui_hud_missions, is Guerrilla's own, and so is its
@@ -17,22 +18,32 @@ local MODE_DEMOLITIONS_MASTER = 11		-- the campaign's activity modes
 local MODE_DELIVERY = 4					-- Transporter (Guerrilla Express)
 local MODE_AREA_DEFENSE = 16				-- area defense ("HEAVY METAL")
 local MODE_CONVOY = 13					-- a convoy (capture or destroy)
+local MODE_COURIER = 6					-- a courier chase ("INTERCEPTION")
+local MODE_HOUSE_ARREST = 10				-- a house arrest
+local MODE_VEHICLE_RAIL = 1				-- riding shotgun ("COLLATERAL DAMAGE")
+local MODE_RAID_DEFEND = 8				-- EDF Assault (a defensive raid)
+local MODE_RAID_ATTACK = 9				-- Guerrilla Raid (an offensive raid)
+local LUA_ACTIVITY_HOUSE_ARREST_TYPE = 2	-- its LUA_ACTIVITY_HOUSE_ARREST
 local LUA_ACTIVITY_CONVOY_TYPE = 3		-- its LUA_ACTIVITY_CONVOY
+local LUA_ACTIVITY_COURIER_TYPE = 7		-- its LUA_ACTIVITY_CATCH_THE_COURIER
 local LUA_ACTIVITY_AREA_DEFENSE_TYPE = 8	-- its LUA_ACTIVITY_AREA_DEFENSE
 local LUA_ACTIVITY_DEMOLITIONS_TYPE = 6	-- Guerrilla's LUA_ACTIVITY_DEMOLITIONS (its script's)
 local LUA_ACTIVITY_EXPRESS_TYPE = 4		-- its LUA_ACTIVITY_GUERILLA_EXPRESS
+local LUA_ACTIVITY_RIDING_SHOTGUN_TYPE = 5	-- its LUA_ACTIVITY_RIDING_SHOTGUN
+local LUA_ACTIVITY_RAID_TYPE = 1			-- its LUA_ACTIVITY_RAID (defensive)
+local LUA_ACTIVITY_RAID_OFFENSIVE_TYPE = 9	-- its LUA_ACTIVITY_RAID_OFFENSIVE
 local LUA_INVALID_TYPE = 0				-- its LUA_MISSION_ACTIVITY_INVALID
 -- The document's own texts named by Guerrilla's string tags (set in the document, not by its script), which Armageddon's
 -- string tables haven't: Guerrilla's text for each, from the mod, set at the start, so the diversion items its script
 -- clones from the first carry it. The convoy labels are Transporter's panel's too (its handle_express shows the convoy
--- group); the riding shotgun ones wait for that kind.
+-- group); the riding shotgun ones are its panel's (DESTRUCTION, MILLION).
 local DOCUMENT_TAGS = { diversion_millions = "HUD_MILLION", convoy_target_title_1 = "HM_TARGET_TITLE",
 	convoy_target_title_2 = "HM_TARGET_DISTANCE", convoy_target_title_3 = "HM_GOTO_TARGET", convoy_strength_title_1 = "HM_CONVOY_TITLE",
 	convoy_strength_title_2 = "HM_CONVOY_STRENGTH", shotgun_title = "HM_SHOTGUN_DESTRUCTION", shotgun_millions = "HM_SHOTGUN_MILLION" }
 local Thread = -1
 local Shown = ""							-- what was sent last ("" none)
 local Timer_shown = ""						-- HudTimerInfo: the timer's text last sent ("" hidden)
-local Stamp_shown = false					-- MissionStatus: a stamp is up
+local Stamp_shown = ""						-- MissionStatus: the stamp up (its status and tag), "" none
 local Failed = {}
 
 local function log(text)
@@ -115,38 +126,60 @@ local function follow_diversions()
 	end
 end
 
--- The COMPLETE stamp (hud_ui_missions_process_activity_status RM 0x895C40: on VICTORY, area defense's status 1 with
--- MISS_COMPLETE_MALE upper-cased and the 6 s it shows): the mod's result says one is due (rfg_activity hands it as
--- Guerrilla's text, and the elapsed time as "mm:ss", so neither is used here); the text is upper-cased by the mod
--- (rfg_guerrilla_text's second argument: Armageddon's Lua has no string.upper).
-local STAMP_TAG = "MISS_COMPLETE_MALE"
+-- The stamp (hud_ui_missions_process_activity_status RM 0x895C40, for the 6 s it shows): on VICTORY, status 1 (orange)
+-- with MISS_COMPLETE_MALE for a courier, a convoy, a house arrest or area defense (and the raids, not ported); on LOSS, status 0 (dark red) with MISS_ESCAPED for a
+-- courier who got away, else MISS_FAILED, for a courier or a convoy only. The mod's result or failure says one is due
+-- (rfg_activity hands their tags, result_tag and failure_tag; the elapsed time it hands as "mm:ss", so it isn't used
+-- here); the text is upper-cased by the mod (rfg_guerrilla_text's second argument: Armageddon's Lua has no
+-- string.upper).
 local STAMP_SECONDS = 6
 
-local function follow_stamp(screen, mode, success, result)
-	if screen == SCREEN_RUNNING and mode == MODE_AREA_DEFENSE and success and result ~= nil and result ~= "" then
-		if not Stamp_shown then
-			Stamp_shown = true		-- once, even if Guerrilla's callback fails
-			local shown = "COMPLETE"
-			if _GetAnyGlobalSilent("rfg_guerrilla_text") ~= nil then
-				shown = rfg_guerrilla_text(STAMP_TAG, true) or shown
-			end
-			call(handle_activity_status, "handle_activity_status", { 1, shown, STAMP_SECONDS, n = 3 })
+local function stamp_text(tag, fallback)
+	if _GetAnyGlobalSilent("rfg_guerrilla_text") ~= nil then
+		return rfg_guerrilla_text(tag, true) or fallback
+	end
+	return fallback
+end
+
+local function follow_stamp(screen, mode, success, result_tag, failure_tag)
+	local status = -1
+	local tag = ""
+	if screen == SCREEN_RUNNING and success and result_tag ~= nil and result_tag ~= "" and
+		(mode == MODE_AREA_DEFENSE or mode == MODE_CONVOY or mode == MODE_COURIER or mode == MODE_HOUSE_ARREST) then
+		status = 1
+		tag = result_tag
+	elseif screen == SCREEN_RUNNING and not success and failure_tag ~= nil and failure_tag ~= "" and
+		(mode == MODE_CONVOY or mode == MODE_COURIER) then
+		status = 0
+		tag = failure_tag
+	end
+	local key = ""
+	if status >= 0 then
+		key = tostring(status) .. "|" .. tag
+	end
+	if key ~= "" and key ~= Stamp_shown then
+		Stamp_shown = key		-- once, even if Guerrilla's callback fails
+		local fallback = "FAILED"
+		if status == 1 then
+			fallback = "COMPLETE"
 		end
-	elseif Stamp_shown then
+		call(handle_activity_status, "handle_activity_status", { status, stamp_text(tag, fallback), STAMP_SECONDS, n = 3 })
+	elseif key == "" and Stamp_shown ~= "" then
 		call(handle_activity_status, "handle_activity_status", { -1, "", 0, n = 3 })
-		Stamp_shown = false
+		Stamp_shown = ""
 	end
 end
 
 -- MissionInfo: type, title, objective, activity info, txt1-3 (demolitions master: the structure's indicator, the time,
 -- the structure's title and label; Transporter, hud_ui_missions_get_activity_delivery_info RM 0x896910: the time left
 -- and the distance to the end, its script's handle_express; a convoy: the vehicles left, the distance and the target's
--- health).
+-- health; a courier: the metres to him and the seconds left).
 local function follow()
 	while true do
 		follow_diversions()
 		local screen, version, mode, title, subtitle, body, objective, timer, result, failure, limit, par, best, elapsed,
-			status, success, pro_time, out_of_range, salvage, distance, count, strength = rfg_activity()
+			status, success, pro_time, out_of_range, salvage, distance, count, strength, result_tag, failure_tag,
+			hostage_1, hostage_2, hostage_3 = rfg_activity()
 		local values = nil
 		local key = ""
 		if screen == SCREEN_RUNNING and mode == MODE_DEMOLITIONS_MASTER then
@@ -165,6 +198,36 @@ local function follow()
 			-- vehicles (0) or soldiers (1) icon, "kills / required" (its script's handle_area_defense)
 			values = { LUA_ACTIVITY_AREA_DEFENSE_TYPE, title, objective or "", status or 0, distance or "", "", "", n = 7 }
 			key = "ad|" .. tostring(objective) .. "|" .. tostring(status) .. "|" .. tostring(distance)
+		elseif screen == SCREEN_RUNNING and mode == MODE_HOUSE_ARREST then
+			-- hud_ui_missions_get_activity_house_arrest_info RM 0x8C5A60: HOUSE ARREST, the subtitle, each hostage's state
+			-- (its script's handle_house_arrest: a head each, locked, freed, at the safehouse, dead, in the vehicle, hurt)
+			values = { LUA_ACTIVITY_HOUSE_ARREST_TYPE, title, objective or "", 0, hostage_1 or "-1", hostage_2 or "-1", hostage_3 or "-1", n = 7 }
+			key = "ha|" .. tostring(objective) .. "|" .. tostring(hostage_1) .. "|" .. tostring(hostage_2) .. "|" .. tostring(hostage_3)
+		elseif screen == SCREEN_RUNNING and mode == MODE_COURIER then
+			-- hud_ui_missions_get_activity_courier_chase_info RM 0x896630: INTERCEPTION, the subtitle, the metres to him
+			-- and, while he's out of range, the seconds left (its script's handle_catch_the_courier)
+			values = { LUA_ACTIVITY_COURIER_TYPE, title, objective or "", 0, distance or "", timer or "", "", n = 7 }
+			key = "cu|" .. tostring(objective) .. "|" .. tostring(distance) .. "|" .. tostring(timer)
+		elseif screen == SCREEN_RUNNING and (mode == MODE_RAID_DEFEND or mode == MODE_RAID_ATTACK) then
+			-- hud_ui_missions_get_activity_raid_info RM 0x8963B0: the title, the subtitle, allies / (allies + enemies) x 100,
+			-- the allies and the enemies alive ("%i"), 'T' while it runs (its script's handle_raid_info: the dial, the two
+			-- counts, red at 3 or fewer)
+			local raid_type = LUA_ACTIVITY_RAID_TYPE
+			if mode == MODE_RAID_ATTACK then
+				raid_type = LUA_ACTIVITY_RAID_OFFENSIVE_TYPE
+			end
+			local running = "F"
+			if success then
+				running = "T"
+			end
+			values = { raid_type, title, objective or "", status or 0, count or "", strength or "", running, n = 7 }
+			key = "raid|" .. tostring(objective) .. "|" .. tostring(status) .. "|" .. tostring(count) .. "|" .. tostring(strength) .. "|" .. running
+		elseif screen == SCREEN_RUNNING and mode == MODE_VEHICLE_RAIL then
+			-- hud_ui_missions_get_activity_riding_shotgun_info RM 0x896A70: COLLATERAL DAMAGE, the row's caption (PROTECT THE
+			-- VEHICLE once the target is reached), the unused health, the score shown and the target ("%.2f") and "true" (its
+			-- script's handle_shotgun: "score/goal", green once reached, a flash when the score drops)
+			values = { LUA_ACTIVITY_RIDING_SHOTGUN_TYPE, title, objective or "", 0, count or "", strength or "", "true", n = 7 }
+			key = "rs|" .. tostring(objective) .. "|" .. tostring(count) .. "|" .. tostring(strength)
 		elseif screen == SCREEN_RUNNING and mode == MODE_CONVOY then
 			-- hud_ui_missions_get_activity_convoy_info RM 0x896790: the title, what to do, 0 capture or 1 destroy, the
 			-- vehicles left of all, the distance and the target's health (its script's handle_convoy)
@@ -174,7 +237,7 @@ local function follow()
 		end
 		-- HudTimerInfo (hud_ui_missions_process_hud_timer RM 0x896DB0): area defense's 10 s out of its ring, "m:ss"
 		local shown_timer = ""
-		if screen == SCREEN_RUNNING and mode == MODE_AREA_DEFENSE and timer ~= nil then
+		if screen == SCREEN_RUNNING and (mode == MODE_AREA_DEFENSE or mode == MODE_RAID_DEFEND or mode == MODE_RAID_ATTACK) and timer ~= nil then
 			shown_timer = timer
 		end
 		if shown_timer ~= Timer_shown then
@@ -191,11 +254,11 @@ local function follow()
 			call(mission_info, "mission_info", values)
 			Shown = key
 		end
-		-- MissionStatus (hud_ui_missions_process_activity_status RM 0x895C40): a won area defense's COMPLETE stamp, orange,
-		-- for 6 s (the seconds left as the mod gives them), then gone with the panel (status -1, time left 0). After the
+		-- MissionStatus (hud_ui_missions_process_activity_status RM 0x895C40): a won run's COMPLETE stamp, orange, or a lost
+		-- courier's or convoy's ESCAPED / FAILED, dark red, for 6 s, then gone with the panel (status -1, time left 0). After the
 		-- panel's update, and guarded: its error stopped this loop once (2026-11-20, string.upper isn't Armageddon's), and
 		-- the panel kept its last count.
-		local stamp_ok, stamp_problem = pcall(follow_stamp, screen, mode, success, result)
+		local stamp_ok, stamp_problem = pcall(follow_stamp, screen, mode, success, result_tag, failure_tag)
 		if not stamp_ok and not Failed["stamp"] then
 			Failed["stamp"] = true
 			log("the stamp: " .. tostring(stamp_problem))

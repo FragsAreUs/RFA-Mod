@@ -51,6 +51,7 @@ struct BaseData {
     float controlLimit = 1.0f;  // offered only while the district's EDF control is at most this
     std::vector<std::string> scriptGroups;
     std::vector<std::string> layers;
+    bool layersAtStart = false;  // layer_load_time "At Start" on the row (activity_flags bit 2); else made as it's offered
     int minAlertCap = 0, maxAlertCap = 3;  // green, red
     std::string voice;          // voice_info/voice_type
     std::string music;          // music_info/music_intensity
@@ -105,6 +106,7 @@ struct Screen {
     float targetRadius = 0.0f;
     std::string distance;              // running: the distance to the end (Transporter's corner panel), "" none
     std::string count, strength;       // running: a convoy's vehicles ("02/05") and its target's health ("80%")
+    std::string hostage[3];            // running: a house arrest's hostages' states ("%d"; activity_house_arrest_hostage_status)
 };
 
 }  // namespace campaign::activities

@@ -239,6 +239,12 @@ void Enter() {
              static_cast<unsigned>(g_regions.size()) - mines, mines, kMineExplosion, g_mineExplosion ? "found" : "NOT FOUND in explosions.xtbl (the minefields kill without it)");
 }
 
+bool InsideEnabled(const Vector& at) {
+    for (const Region& region : g_regions)
+        if (region.enabled && Inside(region, at)) return true;
+    return false;
+}
+
 void Frame(bool activityRunning) {
     if (!g_on || g_regions.empty()) return;
     ++g_frame;

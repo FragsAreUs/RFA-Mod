@@ -1239,13 +1239,19 @@ void FindUiPack() {
                            : "UI pack: not there yet (the editor makes it; the main menu's Modern style does without its pictures)");
 }
 
-// Lua: rfa_load_ui_pack() -> true if the UI pack's document is being loaded (it is there), false if not. The menu
-// waits for vint_document_find to find it before it shows its pictures.
+// Lua: rfa_load_ui_pack() -> true if the UI pack's document is being loaded or is in (it is there), false if not.
+// The menus ask wherever the Modern style is turned on, and wait for vint_document_find to find it before they show
+// its pictures. A document the game has open (loading or loaded: 0x562840 finds it) isn't loaded again.
 int __cdecl LuaLoadUiPack(lua_State* L) {
     if (g_uiPackThere) {
+        using OpenDocumentFn = BYTE*(__cdecl*)(const char*);
         using LoadDocumentFn = unsigned short(__cdecl*)(const char*, int, float, int, int, int, int);
-        // As guerrilla_hud loads its documents while playing (the console's vint_doc_load does so too).
-        reinterpret_cast<LoadDocumentFn>(0x563990)(kUiPackDocument, 0, 0.0f, 0, 0, 0x80, 0);
+        if (!reinterpret_cast<OpenDocumentFn>(0x562840)(kUiPackDocument)) {
+            // As guerrilla_hud loads its documents while playing (the console's vint_doc_load does so too).
+            const unsigned short handle = reinterpret_cast<LoadDocumentFn>(0x563990)(kUiPackDocument, 0, 0.0f, 0, 0, 0x80, 0);
+            if (handle == 0xFFFF) rfa::Log("UI pack: the game wouldn't load rfa_ui_modern; the Modern style does without its pictures");
+            else rfa::LogDetail("UI pack: loading rfa_ui_modern (document %u)", handle);
+        }
     }
     rfa::game::lua_pushboolean(L, g_uiPackThere);
     return 1;

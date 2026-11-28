@@ -208,19 +208,8 @@ local Next_screen = nil
 -- [RFA] vdo_button_highlight.lua (rfa_theme_*), which every menu loads. Here the main menu sets the game's shared
 -- [RFA] colours from the settings as it opens (rfa_theme_apply: every menu drawn after takes them, the pause menu
 -- [RFA] and the options too), restyles its own screen (rfa_theme_screen), and has the loader load the UI pack, the
--- [RFA] style's pictures (rfa_load_ui_pack), which then stays loaded for the other menus.
+-- [RFA] style's pictures (rfa_theme_load_pack), which then stays loaded for the other menus.
 local Rfa_modern = false -- [RFA]
-
-function ui_main_menu_rfa_ui_pack_wait() -- [RFA] while the pack's document loads (a few frames)
-	for i = 1, 600 do -- [RFA] (ten seconds at most)
-		if vint_document_find("rfa_ui_modern") ~= 0 then -- [RFA]
-			rfa_theme_screen({List, Sub_list}) -- [RFA] its pictures now
-			return -- [RFA]
-		end -- [RFA]
-		thread_yield() -- [RFA]
-	end -- [RFA]
-	rfa_log("UI pack: rfa_ui_modern didn't load; the Modern style does without its pictures") -- [RFA]
-end -- [RFA]
 
 local function rfa_modern_style() -- [RFA]
 	local apply = _GetAnyGlobalSilent("rfa_theme_apply") -- [RFA] (vdo_button_highlight.lua's)
@@ -229,8 +218,8 @@ local function rfa_modern_style() -- [RFA]
 	if not Rfa_modern then return end -- [RFA]
 	rfa_theme_screen({List, Sub_list}) -- [RFA]
 	Hint_bar:set_header("MENU_TITLE_UC", COLOR_HIGHLIGHT_BAR) -- [RFA] (the accent now)
-	if vint_document_find("rfa_ui_modern") == 0 and _GetAnyGlobalSilent("rfa_load_ui_pack") ~= nil and rfa_load_ui_pack() then -- [RFA]
-		thread_new("ui_main_menu_rfa_ui_pack_wait") -- [RFA]
+	if _GetAnyGlobalSilent("rfa_theme_load_pack") ~= nil then -- [RFA]
+		rfa_theme_load_pack(function() rfa_theme_screen({List, Sub_list}) end) -- [RFA] its pictures once they're in
 	end -- [RFA]
 end -- [RFA]
 

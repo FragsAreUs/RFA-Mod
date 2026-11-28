@@ -361,6 +361,59 @@ public sealed class GuerrillaSoundBanks
     /// <summary>The cue's distances' number (for <see cref="Attenuation"/>), or -1.</summary>
     public int DistanceIndex(string cueName) => Sounds.FindCue(cueName)?.DistanceIndex ?? -1;
 
+    /// <summary>Armageddon's bus for its interface's sounds (interface.bnk_pc's: 23 of its sounds go out through it).</summary>
+    public const uint InterfaceBus = 0x168487CD;
+
+    /// <summary>
+    /// The interface cues Guerrilla's interface scripts play by name (rfg_play_audio, 43 calls; checked 2026-11-28 in
+    /// its interface.vpp_pc); the C++'s come from game_audio.xtbl (<see cref="Interface"/>'s callers read it).
+    /// </summary>
+    public static readonly string[] InterfaceScriptCues =
+    [
+        "HUD_CONTROL_CHANGE", "HUD_MORALE_CHANGE", "HUD_CONTROL_LOWER", "HUD_MORALE_LOWER", "HUD_MORALE_RAISE",
+        "HUD_CONTROL_MISSION_UNLOCK", "HUD_CONTROL_MISSION_COMPLETE", "HUD_ACT_FAIL", "HUD_ACT_COMPLETE", "HUD_MIS_OBJECTIVE_TEXT",
+        "SYS_WEP_SELECT_OPEN", "SYS_WEP_SELECT_CLOSE", "SYS_WEP_SELECT_A", "SYS_WEP_SELECT_B", "SYS_WEP_SELECT_X", "SYS_WEP_SELECT_Y",
+        "SYS_WEP_ZOOM_IN_ASSAULT", "SYS_WEP_ZOOM_OUT_ASSAULT", "HUD_OBJECTIVE_HEADING", "HUD_MIS_COMPLETE_TEXT_HIT", "HUD_UNLOCK_SLAM",
+        "HUD_RADIO_START", "HUD_RADIO_END", "SYS_PC_RADIO_START",
+    ];
+
+    /// <summary>Whether a cue is in this one of Guerrilla's sound banks (system, ...).</summary>
+    public bool InSoundBank(string cueName, string soundBank)
+    {
+        if (Sounds.FindCue(cueName) is not { } cue) return false;
+        try { return Sounds.SoundBankName(cue).Equals(soundBank, StringComparison.OrdinalIgnoreCase); }
+        catch (InvalidDataException) { return false; }
+    }
+
+    /// <summary>
+    /// One of Guerrilla's interface cues (its menus', HUD's and radio's, played 2D by name: rfg_play_audio, Ga_cue_ids)
+    /// as the event <see cref="EventName"/>(cue) in the bank of the cue's own sound bank (Guerrilla's `system`:
+    /// rfgw_system), 2D on <see cref="InterfaceBus"/>; a looping cue (the map's scroll) also gets its stop event (the
+    /// name + "_STOP"). That name, or null if the cue can't be had (logged). Step 12d.
+    /// </summary>
+    public string? Interface(string cueName)
+    {
+        string eventName = EventName(cueName), key = "interface:" + cueName;
+        var cue = Sounds.FindCue(cueName);
+        if (cue == null) { log.Add($"no cue {cueName} in Guerrilla's foley.aud_pc"); return null; }
+        string soundBank;
+        try { soundBank = Sounds.SoundBankName(cue); }
+        catch (InvalidDataException e) { log.Add(e.Message); return null; }
+        var bank = Bank(soundBank);
+        if (bank.Has(WwiseBankWriter.Id(eventName))) return eventName;
+        bool loops = cue.LoopCount != 0;
+        uint? sound = CueObject(bank, cueName, key, loops, new WwiseBankWriter.Settings { Priority = Priority(cue, loops) },
+                                output: new(InterfaceBus, 0, false));
+        if (sound == null) return null;
+        bank.Event(eventName, bank.Play(key, sound.Value));
+        if (loops)
+        {
+            bank.Event(eventName + "_STOP", bank.Stop(key, sound.Value, 100));
+            StopPair(eventName, eventName + "_STOP");
+        }
+        return eventName;
+    }
+
     /// <summary>
     /// A cue played once at the game object it's posted on (3D, its distances), on <paramref name="bus"/>, as
     /// the event <see cref="EventName"/>(cue) in the bank of the cue's own sound bank; that name, or null if

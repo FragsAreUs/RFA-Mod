@@ -44,9 +44,22 @@ public static class GuerrillaActivityLayers
     /// <summary>Armageddon's managed layers' asset list in <see cref="MissionArchive"/> (0x4FFD10 names it).</summary>
     public const string AssetList = "Layer_Container.asm_pc";
 
-    /// <summary>The activities whose layers are ported so far: Guerrilla's demolitions masters (je_dm_) and area defenses (je_ad_, ls_ad_).</summary>
-    static readonly string[] ActivityPrefixes = ["je_dm_", "je_ad_", "ls_ad_"];
+    /// <summary>The activities whose layers are ported so far: Guerrilla's demolitions masters (je_dm_), area defenses (je_ad_, ls_ad_), couriers (je_cu_), house arrests (je_ha_), riding shotguns (je_rs_) and raids (je_rd_, je_ro_).</summary>
+    static readonly string[] ActivityPrefixes = ["je_dm_", "je_ad_", "ls_ad_", CourierPrefix, GuerrillaHouseArrest.Prefix, GuerrillaRidingShotgun.Prefix,
+                                                 GuerrillaRaids.DefensivePrefix, GuerrillaRaids.OffensivePrefix];
     static readonly string[] AreaDefensePrefixes = ["je_ad_", "ls_ad_"];
+    /// <summary>Guerrilla's couriers' rows (activity_courier_chase.xtbl, their sets named as the rows).</summary>
+    public const string CourierPrefix = "je_cu_";
+    /// <summary>
+    /// Sets left for the missions: je_cu_08, Jorge's (end_game_only: after the last mission; the safehouse's VIP slot, its
+    /// Death_Blow vehicle bomb and his lines come with the missions).
+    /// </summary>
+    static readonly HashSet<string> LeftForTheMissions = new(["je_cu_08"], StringComparer.OrdinalIgnoreCase);
+    /// <summary>The couriers' routes and squads, for the guerrilla_campaign mod (mods\guerrilla_world\).</summary>
+    public const string CourierList = "couriers.txt";
+
+    /// <summary>Whether an activity (its set's name) is one of Guerrilla's couriers.</summary>
+    public static bool IsCourier(string activity) => activity.StartsWith(CourierPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether an activity (activity.xtbl row, its layer set's name) is one of Guerrilla's area defenses ("Heavy Metal").</summary>
     public static bool IsAreaDefense(string activity) => AreaDefensePrefixes.Any(p => activity.StartsWith(p, StringComparison.OrdinalIgnoreCase));
@@ -69,7 +82,12 @@ public static class GuerrillaActivityLayers
                          VehicleNode = NameHashes.ClassHash("object_vehicle_spawn_node"), Item = NameHashes.ClassHash("item"),
                          Weapon = NameHashes.ClassHash("weapon"), RfgMover = NameHashes.ClassHash("rfg_mover"),
                          SpawnRegion = NameHashes.ClassHash("object_spawn_region"),
-                         GeneralMover = NameHashes.ClassHash("general_mover");
+                         GeneralMover = NameHashes.ClassHash("general_mover"),
+                         Patrol = NameHashes.ClassHash("object_patrol"), Navpoint = NameHashes.ClassHash("Navpoint"),
+                         SquadNode = NameHashes.ClassHash("object_squad_spawn_node"), Box = NameHashes.ClassHash("object_bounding_box"),
+                         GuardNode = NameHashes.ClassHash("object_guard_node"), NpcSpawnNode = NameHashes.ClassHash("object_npc_spawn_node"),
+                         RestrictedArea = NameHashes.ClassHash("object_restricted_area"), RoadblockNode = NameHashes.ClassHash("object_roadblock_node"),
+                         TriggerRegion = NameHashes.ClassHash("trigger_region");
 
     /// <summary>The order Volition's tools wrote each class's properties in (Armageddon's own levels: all 1,686 dummies, all 29 turret nodes).</summary>
     static readonly string[] DummyOrder = ["dummy_type", "op"];
@@ -82,8 +100,33 @@ public static class GuerrillaActivityLayers
         public string Name => $"{GuerrillaWorld.World}_{Col:00}_{Row:00}_{Number}";
     }
 
-    /// <summary>An activity's managed layer set: the activity's name (its container's too) and its layers.</summary>
-    public sealed record LayerSet(string Name, IReadOnlyList<Layer> Layers);
+    /// <summary>An activity's managed layer set: the activity's name (its container's too) and its layers; a courier's, its row's squad and vehicle group (Guerrilla's names).</summary>
+    public sealed record LayerSet(string Name, IReadOnlyList<Layer> Layers)
+    {
+        public string? CourierSquad { get; init; }
+        public string? CourierVehicles { get; init; }
+        /// <summary>
+        /// A courier's or house arrest's script (terr01_&lt;row&gt;.scriptx: a courier's managed group and its destination's
+        /// restore; a house's restore, and je_ha_05's roadblocks), as Guerrilla's, or null.
+        /// </summary>
+        public byte[]? Script { get; init; }
+    }
+
+    /// <summary>Whether an activity's set has people in its layers that are ported (a courier's route and destination's guards, a house arrest's guards).</summary>
+    static bool HasPeople(string activity) =>
+        IsCourier(activity) || GuerrillaHouseArrest.IsHouseArrest(activity) || GuerrillaRidingShotgun.IsRidingShotgun(activity) || GuerrillaRaids.IsRaid(activity);
+
+    /// <summary>
+    /// Every activity layer's roadblock nodes (object_roadblock_node: house arrests' je_ha_04/05, riding shotguns' je_rs_03,
+    /// 06, 07), for guerrilla_campaign's roadblocks.cpp (Armageddon has no class for them): a line each, "roadblock &lt;set&gt;
+    /// &lt;node&gt; &lt;roadblock_type, spaces as _&gt; &lt;use_object_orient 0/1&gt; &lt;op: x y z, then right, up, forward&gt;".
+    /// </summary>
+    public const string RoadblockList = "roadblocks.txt";
+    /// <summary>A roadblock node's use_object_orient (Guerrilla's property 0x4830AA58).</summary>
+    const uint RoadblockOwnOrient = 0x4830AA58;
+
+    /// <summary>A set's script's file name, as Guerrilla's (zonescript_terr01.vpp_pc) and guerrilla_campaign's courier reads it.</summary>
+    public static string ScriptFile(string set) => $"terr01_{set}.scriptx";
 
     /// <summary>The asset list override's place in overrides\.</summary>
     public static string AssetListOverride(string overrides) => Path.Combine(overrides, "build", "pc", "cache", MissionArchive, AssetList);
@@ -92,17 +135,25 @@ public static class GuerrillaActivityLayers
     public static string ContainerFile(string overrides, string set) =>
         OverrideLayout.Find(overrides, set + ".str2_pc") ?? Path.Combine(OverrideLayout.Folder(overrides, OverrideLayout.World), set + ".str2_pc");
 
-    /// <summary>Guerrilla's demolitions masters' and area defenses' layer sets, from its activity.xtbl (misc.vpp_pc) and activities.vpp_pc.</summary>
+    /// <summary>Guerrilla's demolitions masters', area defenses' and couriers' layer sets, from its activity.xtbl (misc.vpp_pc) and activities.vpp_pc.</summary>
     public static List<LayerSet> Sets(string guerrillaCache)
     {
         var misc = Packfile.Open(Path.Combine(guerrillaCache, "misc.vpp_pc"));
         var table = XtblFile.FromBytes(misc.Read(misc.Find(ActivityTable) ?? throw new InvalidDataException($"Guerrilla's misc.vpp_pc has no {ActivityTable}")));
+        // The couriers' rows: each one's squad and vehicle group (Courier_Squad, Vehicle_Group).
+        var couriers = new Dictionary<string, (string Squad, string Vehicles)>(StringComparer.OrdinalIgnoreCase);
+        if (misc.Find(CourierTable) is { } courierEntry)
+            foreach (var row in XtblFile.FromBytes(misc.Read(courierEntry)).Entries)
+                couriers[XtblFile.EntryName(row)] = (row.ValueOf("Courier_Squad")?.Trim() ?? "", row.ValueOf("Vehicle_Group")?.Trim() ?? "");
         var activities = Packfile.Open(Path.Combine(guerrillaCache, ActivityArchive));
+        var scripts = Packfile.Open(Path.Combine(guerrillaCache, "zonescript_terr01.vpp_pc"));
         var sets = new List<LayerSet>();
         foreach (var row in table.Entries)
         {
             string name = XtblFile.EntryName(row);
-            if (!ActivityPrefixes.Any(p => name.StartsWith(p, StringComparison.OrdinalIgnoreCase)) || row.Element("managed_layer_info") is not { } info) continue;
+            if (!ActivityPrefixes.Any(p => name.StartsWith(p, StringComparison.OrdinalIgnoreCase)) || LeftForTheMissions.Contains(name) ||
+                row.Element("managed_layer_info") is not { } info) continue;
+            if (IsCourier(name) && !couriers.ContainsKey(name)) continue;  // a courier set no courier row runs (je_cu_03: no base data)
             // In the order of their tags (layer_file_0 first), as Guerrilla's managed_layer_set::load reads them.
             var files = Enumerable.Range(0, MostLayers).Select(n => info.ValueOf($"layer_file_{n}")?.Trim()).OfType<string>().Where(f => f.Length > 0).ToList();
             if (files.Count == 0) continue;
@@ -114,39 +165,158 @@ public static class GuerrillaActivityLayers
                 var entry = container.Find(file + ".layer_pc") ?? throw new InvalidDataException($"Guerrilla's {name}.str2_pc has no {file}.layer_pc");
                 layers.Add(new Layer(file, col, zoneRow, number, GuerrillaZones.LayerObjects(container.Read(entry))));
             }
-            sets.Add(new LayerSet(name, layers));
+            byte[]? setScript = HasPeople(name) && scripts.Find(ScriptFile(name)) is { } script ? scripts.Read(script) : null;
+            sets.Add(IsCourier(name)
+                         ? new LayerSet(name, layers) { CourierSquad = couriers[name].Squad, CourierVehicles = couriers[name].Vehicles, Script = setScript }
+                         : new LayerSet(name, layers) { Script = setScript });
         }
         return sets;
+    }
+
+    /// <summary>Guerrilla's couriers' table (misc.vpp_pc).</summary>
+    const string CourierTable = "activity_courier_chase.xtbl";
+
+    /// <summary>A courier set's patrol (its route's object: one a set), or null.</summary>
+    static GuerrillaZoneObject? CourierPatrol(LayerSet set) => set.Layers.SelectMany(l => l.Objects).FirstOrDefault(o => o.ClassHash == Patrol);
+
+    /// <summary>The layer (its zone) a courier set's patrol is in, or null.</summary>
+    static Layer? CourierPatrolLayer(LayerSet set) => set.Layers.FirstOrDefault(l => l.Objects.Any(o => o.ClassHash == Patrol));
+
+    /// <summary>
+    /// The squads (by our tables' names) the sets name: each courier row's own (by <paramref name="squadsOf"/> for its
+    /// patrol's zone: a civilian squad's district version there) and the squads of the layers' squad nodes (by their own
+    /// layer's zone), for the world build's list of squads placed (<see cref="GuerrillaSquads.PlacedList"/>), so the people
+    /// build writes them.
+    /// </summary>
+    public static IEnumerable<string> SquadsNamed(IEnumerable<LayerSet> sets, Func<(int Col, int Row), Func<string, string>> squadsOf)
+    {
+        foreach (var set in sets)
+        {
+            if (set.CourierSquad is { Length: > 0 } squad && CourierPatrolLayer(set) is { } patrolLayer) yield return squadsOf((patrolLayer.Col, patrolLayer.Row))(squad);
+            foreach (var layer in set.Layers)
+                foreach (string s in GuerrillaPopulation.LayerSquads(layer.Objects)) yield return squadsOf((layer.Col, layer.Row))(s);
+        }
+    }
+
+    /// <summary>
+    /// A courier set's route for guerrilla_campaign: the patrol's navpoints from patrol_start, each to its first link not
+    /// yet passed (Guerrilla's courier drives the patrol with its patrol AI; the campaign mod needs its last node, where
+    /// he ends: get_last_patrol_node_pos, and the points for a courier the game simulates far away). Lines: "courier
+    /// &lt;set&gt; &lt;patrol's handle&gt; &lt;squad&gt; &lt;vehicle group&gt;" then "point &lt;navpoint's handle&gt; x y z" each.
+    /// </summary>
+    static List<string> CourierLines(LayerSet set, Func<(int Col, int Row), Func<string, string>> squadsOf, out string? problem)
+    {
+        problem = null;
+        var culture = CultureInfo.InvariantCulture;
+        var patrol = CourierPatrol(set);
+        var patrolLayer = CourierPatrolLayer(set);
+        if (patrol == null || patrolLayer == null) { problem = $"{set.Name}: no patrol"; return []; }
+        var objects = set.Layers.SelectMany(l => l.Objects).GroupBy(o => o.Handle).ToDictionary(g => g.Key, g => g.First());
+        var points = new List<string>();
+        var passed = new HashSet<uint>();
+        uint at = patrol.Value("patrol_start") is { Length: >= 4 } start ? BitConverter.ToUInt32(start) : None;
+        while (at != None && passed.Add(at) && objects.TryGetValue(at, out var navpoint) && navpoint.ClassHash == Navpoint &&
+               navpoint.Value("just_pos") is { Length: >= 12 } pos)
+        {
+            points.Add(string.Format(culture, "point {0:X8} {1:0.###} {2:0.###} {3:0.###}", at, BitConverter.ToSingle(pos, 0), BitConverter.ToSingle(pos, 4),
+                                     BitConverter.ToSingle(pos, 8)));
+            var links = navpoint.Value("obj_links") is { } l ? Enumerable.Range(0, l.Length / 4).Select(i => BitConverter.ToUInt32(l, i * 4)) : [];
+            at = links.FirstOrDefault(h => !passed.Contains(h) && objects.TryGetValue(h, out var next) && next.ClassHash == Navpoint, None);
+        }
+        if (points.Count < 2) { problem = $"{set.Name}: its patrol reaches {points.Count} navpoints"; return []; }
+        string squad = squadsOf((patrolLayer.Col, patrolLayer.Row))(set.CourierSquad ?? "");
+        string vehicles = GuerrillaVehiclePlaces.GroupPrefix + (set.CourierVehicles ?? "");
+        return [$"courier {set.Name} {patrol.Handle:X8} {squad} {vehicles}", .. points];
     }
 
     /// <summary>
     /// The destructible objects (rfg_movers, general_movers) of the sets' layers, by the zone their layer is in: the world
     /// build converts their chunk files with the zones' and puts them in that zone's own container, which loads with the
-    /// whole zone, so they are there whenever the layer is made (a mover whose chunk isn't loaded isn't made).
+    /// whole zone, so they are there whenever the layer is made (a mover whose chunk isn't loaded isn't made). With them,
+    /// for each roadblock node of a layer, its barricade's chunk (Guerrilla's BARRICADE_OBJECT_NAME, which its
+    /// create_barricade RM 0xA633D0 makes as a mover from the chunk at run time; guerrilla_campaign's roadblocks.cpp does
+    /// so with Armageddon's 0x8DAB30): a mover standing for it, never placed, so the chunk loads with the node's zone.
     /// </summary>
     public static Dictionary<(int Col, int Row), List<GuerrillaZoneObject>> Movers(IEnumerable<LayerSet> sets)
     {
         var movers = new Dictionary<(int Col, int Row), List<GuerrillaZoneObject>>();
+        void Add((int, int) zone, GuerrillaZoneObject o)
+        {
+            if (!movers.TryGetValue(zone, out var list)) movers[zone] = list = [];
+            list.Add(o);
+        }
         foreach (var layer in sets.SelectMany(s => s.Layers))
+        {
             foreach (var o in layer.Objects.Where(o => (o.ClassHash == RfgMover || o.ClassHash == GeneralMover) && o.Text("chunk_name") != null))
-            {
-                if (!movers.TryGetValue((layer.Col, layer.Row), out var list)) movers[(layer.Col, layer.Row)] = list = [];
-                list.Add(o);
-            }
+                Add((layer.Col, layer.Row), o);
+            foreach (var node in layer.Objects.Where(o => o.ClassHash == RoadblockNode))
+                Add((layer.Col, layer.Row), new GuerrillaZoneObject(RfgMover, node.Handle, node.BoundsMin, node.BoundsMax, 0, None, None, None, 0,
+                    new Dictionary<uint, (int, byte[])> { [NameHashes.PropertyHash("chunk_name")] = (4, Text(BarricadeChunk)) }));
+        }
         return movers;
     }
+
+    /// <summary>Guerrilla's roadblock barricade's chunk file (BARRICADE_OBJECT_NAME), as its zones name it.</summary>
+    public const string BarricadeChunk = "EDFbarricade_vehicle_a.rfgchunkx";
+
+    /// <summary>
+    /// The trigger regions the sets' scripts name in break_or_rejoin_road (je_ha_05's four), with where each is in
+    /// Guerrilla's zones (its op's place), for guerrilla_campaign's word: a line each, "region &lt;handle&gt; x y z".
+    /// Armageddon's own word looks the object up as a trigger region, which the world build doesn't place.
+    /// </summary>
+    public static List<string> RoadRegionLines(IEnumerable<LayerSet> sets, IReadOnlyDictionary<(int, int), Dictionary<uint, GuerrillaZoneObject>> zones)
+    {
+        var wanted = new SortedSet<uint>();
+        foreach (var set in sets.Where(s => s.Script != null))
+        {
+            string script = Encoding.Latin1.GetString(set.Script!);
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(script,
+                         @"<action>\s*break_or_rejoin_road\s*<object>\s*([0-9A-Fa-f]{8})"))
+                wanted.Add(uint.Parse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+        }
+        var lines = new List<string> { "; trigger regions Guerrilla's scripts break or rejoin roads at (break_or_rejoin_road): region <handle> x y z" };
+        var culture = CultureInfo.InvariantCulture;
+        foreach (uint handle in wanted)
+        {
+            var region = zones.Values.Select(z => z.TryGetValue(handle, out var o) ? o : null).FirstOrDefault(o => o != null);
+            if (region == null) continue;
+            var at = region.Value("op") is { Length: >= 12 } op ? new System.Numerics.Vector3(BitConverter.ToSingle(op, 0), BitConverter.ToSingle(op, 4), BitConverter.ToSingle(op, 8))
+                                                               : (region.BoundsMin + region.BoundsMax) / 2;
+            lines.Add(string.Format(culture, "region {0:X8} {1:0.###} {2:0.###} {3:0.###}", handle, at.X, at.Y, at.Z));
+        }
+        return lines;
+    }
+
+    /// <summary>The trigger regions' file (mods\guerrilla_world\), for guerrilla_campaign's break_or_rejoin_road.</summary>
+    public const string RoadRegionsFile = "road_regions.txt";
 
     /// <summary>
     /// Writes the sets' containers and the asset list override into <paramref name="overrides"/> and the layer table
     /// into <paramref name="worldModFolder"/> (mods\guerrilla_world\). The movers' names are the world's (its tables'
     /// entries for Guerrilla's Props, gameplay_props and LOD classes); <paramref name="chunkChecksum"/> gives a chunk
     /// file's destruction checksum, or null where the world build didn't convert it (a mover of it is left out). The
-    /// pickups' names are the weapons build's (<see cref="GuerrillaWeapons.PickupNames"/>). Returns what to log.
+    /// pickups' names are the weapons build's (<see cref="GuerrillaWeapons.PickupNames"/>). The couriers' people
+    /// (<see cref="GuerrillaPopulation.LayerPeople"/>) take their squads by <paramref name="squadsOf"/> for their layer's
+    /// zone; their guard posts are added to mods\guerrilla_world\guard_posts.txt (written by the world build before this)
+    /// and their routes written to <see cref="CourierList"/>. Returns what to log.
     /// </summary>
     public static IEnumerable<string> Write(IReadOnlyList<LayerSet> sets, string game, string overrides, string worldModFolder, ZoneSchema schema,
         Func<string, string?> propsOf, Func<string, string?> gameplayPropsOf, Func<string, string?> lodPropsOf, Func<string, uint?> chunkChecksum,
-        IReadOnlyDictionary<string, string> pickupItems, IReadOnlyDictionary<string, string> pickupWeapons)
+        IReadOnlyDictionary<string, string> pickupItems, IReadOnlyDictionary<string, string> pickupWeapons,
+        Func<(int Col, int Row), Func<string, string>> squadsOf)
     {
+        var guardLines = new List<string>();
+        var courierLines = new List<string> { "; courier <set> <patrol's handle> <squad> <vehicle group>, then point <navpoint's handle> x y z along its route" };
+        var courierProblems = new List<string>();
+        var houseLines = new List<string>(GuerrillaHouseArrest.Head);
+        var railLines = new List<string>(GuerrillaRidingShotgun.Head);
+        var raidLines = new List<string>(GuerrillaRaids.Head);
+        var raidProblems = new List<string>();
+        (int Boxes, int Regions, int Squads, int Demolitions) raidCounts = (0, 0, 0, 0);
+        var railProblems = new List<string>();
+        var roadblockLines = new List<string> { "; roadblock <set> <node> <roadblock_type, spaces as _> <use_object_orient 0/1> <op: x y z, then right, up, forward>" };
+        var houseProblems = new List<string>();
+        (int Hostages, int Bodies, int Guards, int Areas, int Roadblocks) houseCounts = default;
         string cache = Path.Combine(game, "build", "pc", "cache");
         var missions = Packfile.Open(Path.Combine(cache, MissionArchive));
         byte[] gameAssets = missions.Read(missions.Find(AssetList) ?? throw new InvalidDataException($"Armageddon's {MissionArchive} has no {AssetList}"));
@@ -171,9 +341,51 @@ public static class GuerrillaActivityLayers
             if (!taken.Add(set.Name)) throw new InvalidDataException($"{set.Name}: Armageddon has a managed layer set or container of that name already");
             var files = new List<(string Name, byte[] Data)>();
             var described = new List<string>();
+            bool courier = IsCourier(set.Name), houseArrest = GuerrillaHouseArrest.IsHouseArrest(set.Name), ridingShotgun = GuerrillaRidingShotgun.IsRidingShotgun(set.Name),
+                 raid = GuerrillaRaids.IsRaid(set.Name);
+            if (raid)
+            {
+                raidLines.AddRange(GuerrillaRaids.Lines(set, out var counted));
+                raidCounts = (raidCounts.Boxes + counted.Boxes, raidCounts.Regions + counted.Regions, raidCounts.Squads + counted.Squads,
+                              raidCounts.Demolitions + counted.Demolitions);
+                if (counted.Boxes == 0) raidProblems.Add($"{set.Name}: no bounding box (Guerrilla's initialize needs its largest)");
+            }
+            foreach (var node in set.Layers.SelectMany(l => l.Objects).Where(o => o.ClassHash == RoadblockNode))
+            {
+                bool own = node.Properties.TryGetValue(RoadblockOwnOrient, out var flag) && flag.Value.Any(b => b != 0);
+                string op = node.Value("op") is { Length: >= 48 } o ? string.Join(' ', Enumerable.Range(0, 12).Select(i => BitConverter.ToSingle(o, i * 4).ToString("0.####", CultureInfo.InvariantCulture))) : "";
+                if (op.Length > 0) roadblockLines.Add($"roadblock {set.Name} {node.Handle:X8} {(node.Text("roadblock_type")?.Trim() ?? "").Replace(' ', '_')} {(own ? 1 : 0)} {op}");
+            }
+            if (ridingShotgun)
+            {
+                railLines.AddRange(GuerrillaRidingShotgun.Lines(set, out string? railProblem));
+                if (railProblem != null) railProblems.Add(railProblem);
+            }
+            var setHandles = set.Layers.SelectMany(l => l.Objects).Select(o => o.Handle).ToHashSet();
+            if (courier)
+            {
+                courierLines.AddRange(CourierLines(set, squadsOf, out string? problem));
+                if (problem != null) courierProblems.Add(problem);
+            }
+            if (houseArrest)
+            {
+                houseLines.AddRange(GuerrillaHouseArrest.LayerLines(set, out var counted));
+                houseCounts = (houseCounts.Hostages + counted.Hostages, houseCounts.Bodies + counted.Bodies, houseCounts.Guards + counted.Guards,
+                               houseCounts.Areas + counted.Areas, houseCounts.Roadblocks + counted.Roadblocks);
+                if (counted.Hostages == 0) houseProblems.Add($"{set.Name}: no hostage");
+            }
+            if (courier || houseArrest || ridingShotgun || raid)
+            {
+                // Its script, as Guerrilla's: guerrilla_campaign's activity reads it when it runs (script_load) and sets
+                // its managed group running (its objects are Guerrilla's handles, which the layers and zones keep).
+                if (set.Script != null) File.WriteAllBytes(OverrideLayout.NewFile(overrides, OverrideLayout.World, ScriptFile(set.Name)), set.Script);
+                else (courier ? courierProblems : houseArrest ? houseProblems : ridingShotgun ? railProblems : raidProblems).Add($"{set.Name}: no {ScriptFile(set.Name)} in Guerrilla's zonescript_terr01.vpp_pc");
+            }
             foreach (var layer in set.Layers)
             {
-                var (bytes, counts) = Convert(layer, schema, propsOf, gameplayPropsOf, lodPropsOf, chunkChecksum, pickupItems, pickupWeapons, turretNames, leftOut);
+                People? people = courier || houseArrest || ridingShotgun || raid ? new People(squadsOf((layer.Col, layer.Row)), setHandles, guardLines) : null;
+                var (bytes, counts) = Convert(layer, schema, propsOf, gameplayPropsOf, lodPropsOf, chunkChecksum, pickupItems, pickupWeapons, turretNames, leftOut, people,
+                                              houseArrest, raid);
                 files.Add((layer.Name + ".layer_pc", bytes));
                 foreach (var (kind, n) in counts) classCounts[kind] = classCounts.GetValueOrDefault(kind) + n;
                 described.Add($"{layer.Name} ({counts.Values.Sum()} objects: {string.Join(", ", counts.Select(c => $"{c.Value} {c.Key}"))})");
@@ -202,7 +414,32 @@ public static class GuerrillaActivityLayers
         File.WriteAllBytes(assetFile, assets.ToBytes());
         Directory.CreateDirectory(worldModFolder);
         File.WriteAllBytes(Path.Combine(worldModFolder, LayerTable), table.ToBytes());
-        yield return $"{sets.Count} of Guerrilla's demolitions masters' and area defenses' layer sets as Armageddon's managed layers ({sets.Sum(s => s.Layers.Count)} layers, " +
+        // The couriers' guard posts, after the zones' (the world build wrote the file before), and their routes.
+        string guardFile = Path.Combine(worldModFolder, "guard_posts.txt");
+        if (guardLines.Count > 0) File.AppendAllLines(guardFile, guardLines);
+        File.WriteAllLines(Path.Combine(worldModFolder, CourierList), courierLines);
+        // The house arrests' (their informants are added by the world build after this), the riding shotguns', the
+        // roadblock nodes of every set.
+        File.WriteAllLines(Path.Combine(worldModFolder, GuerrillaHouseArrest.ListFile), houseLines);
+        File.WriteAllLines(Path.Combine(worldModFolder, GuerrillaRidingShotgun.ListFile), railLines);
+        File.WriteAllLines(Path.Combine(worldModFolder, RoadblockList), roadblockLines);
+        File.WriteAllLines(Path.Combine(worldModFolder, GuerrillaRaids.ListFile), raidLines);
+        yield return $"Raids: {raidLines.Count(l => l.StartsWith("raid ", StringComparison.Ordinal))} sets in {GuerrillaRaids.ListFile} ({raidCounts.Boxes} boxes, " +
+                     $"{raidCounts.Regions} spawn regions, {raidCounts.Squads} squad nodes, {raidCounts.Demolitions} demolition points), " +
+                     $"{sets.Count(s => GuerrillaRaids.IsRaid(s.Name) && s.Script != null)} scripts" + (raidProblems.Count > 0 ? $"; to look into: {string.Join("; ", raidProblems)}" : "");
+        yield return $"Riding shotguns: {railLines.Count(l => l.StartsWith("rail ", StringComparison.Ordinal))} rails in {GuerrillaRidingShotgun.ListFile} " +
+                     $"({railLines.Count(l => l.StartsWith("point ", StringComparison.Ordinal))} points), {sets.Count(s => GuerrillaRidingShotgun.IsRidingShotgun(s.Name) && s.Script != null)} scripts; " +
+                     $"{roadblockLines.Count - 1} roadblock nodes in {RoadblockList}" + (railProblems.Count > 0 ? $"; to look into: {string.Join("; ", railProblems)}" : "");
+        yield return $"House arrests: {sets.Count(s => GuerrillaHouseArrest.IsHouseArrest(s.Name))} rows in {GuerrillaHouseArrest.ListFile}: {houseCounts.Hostages} hostages, " +
+                     $"{houseCounts.Bodies} bodies, {houseCounts.Guards} guard squads, {houseCounts.Areas} restricted areas, {houseCounts.Roadblocks} roadblocks; " +
+                     $"{sets.Count(s => GuerrillaHouseArrest.IsHouseArrest(s.Name) && s.Script != null)} scripts" +
+                     (houseProblems.Count > 0 ? $"; to look into: {string.Join("; ", houseProblems)}" : "");
+        int couriersWritten = courierLines.Count(l => l.StartsWith("courier ", StringComparison.Ordinal));
+        yield return $"Couriers: {couriersWritten} routes in {CourierList} ({courierLines.Count(l => l.StartsWith("point ", StringComparison.Ordinal))} points), " +
+                     $"{sets.Count(s => IsCourier(s.Name) && s.Script != null)} scripts, " +
+                     $"{guardLines.Count(l => l.StartsWith("guard ", StringComparison.Ordinal))} guard nodes of their destinations' posts added to guard_posts.txt" +
+                     (courierProblems.Count > 0 ? $"; not written: {string.Join("; ", courierProblems)}" : "");
+        yield return $"{sets.Count} of Guerrilla's demolitions masters', area defenses', couriers', house arrests', riding shotguns' and raids' layer sets as Armageddon's managed layers ({sets.Sum(s => s.Layers.Count)} layers, " +
                      $"{classCounts.Values.Sum()} objects: {string.Join(", ", classCounts.Select(c => $"{c.Value} {c.Key}"))}): their containers in {output}, " +
                      $"{MissionArchive}\\{AssetList} overridden ({assets.Containers.Count - sets.Count} of Armageddon's entries + {sets.Count}), " +
                      $"mods\\guerrilla_world\\{LayerTable} with a row a set" +
@@ -210,10 +447,13 @@ public static class GuerrillaActivityLayers
         foreach (string line in lines) yield return line;
     }
 
+    /// <summary>A courier's or house arrest's layer's people (<see cref="GuerrillaPopulation.LayerPeople"/>): its squads' names for its zone, the set's handles, the guard post lines it adds to.</summary>
+    sealed record People(Func<string, string> SquadFor, IReadOnlySet<uint> Handles, List<string> GuardLines);
+
     /// <summary>One layer as Armageddon's layer file, and how many objects of each class it has.</summary>
     static (byte[] Bytes, SortedDictionary<string, int> Counts) Convert(Layer layer, ZoneSchema schema, Func<string, string?> propsOf, Func<string, string?> gameplayPropsOf,
         Func<string, string?> lodPropsOf, Func<string, uint?> chunkChecksum, IReadOnlyDictionary<string, string> pickupItems, IReadOnlyDictionary<string, string> pickupWeapons,
-        HashSet<string> armageddonTurrets, IDictionary<string, int> leftOut)
+        HashSet<string> armageddonTurrets, IDictionary<string, int> leftOut, People? people, bool houseArrest, bool raid = false)
     {
         var all = layer.Objects.GroupBy(o => o.Handle).ToDictionary(g => g.Key, g => g.First());
         if (all.Count != layer.Objects.Count) throw new InvalidDataException($"{layer.GuerrillaName}: two of its objects have the same handle");
@@ -245,6 +485,15 @@ public static class GuerrillaActivityLayers
         var corner = GuerrillaWorld.Corner(layer.Col, layer.Row);
         var (_, nodes) = GuerrillaVehiclePlaces.Convert(all, schema, taken, [], (corner.X, corner.Y), GuerrillaWorld.ZoneWidth, []);
         made.AddRange(nodes);
+        // A courier's route (the patrol and its navpoints) and its destination's guard post, a house arrest's guards (their
+        // patrols, and the boxes with their squads' nodes, which guerrilla_people's guard AI takes from guard_posts.txt
+        // with the guard nodes under them).
+        if (people != null)
+        {
+            made.AddRange(GuerrillaPopulation.LayerPeople(all, people.Handles, people.SquadFor, schema, taken, out var boxes));
+            people.GuardLines.AddRange(GuerrillaPopulation.GuardPostLines(all, boxes));
+        }
+        bool PeopleClass(uint c) => people != null && (c == Patrol || c == Navpoint || c == SquadNode || c == Box || c == GuardNode);
         // The dummies and the turret's spawn node; any other class has no converter.
         foreach (var o in layer.Objects)
         {
@@ -254,10 +503,22 @@ public static class GuerrillaActivityLayers
                 else LeftOut($"object_dummy {o.Text("dummy_type")} (not a dummy_type of Armageddon's)");
             }
             else if (o.ClassHash == TurretNode) made.Add(ConvertTurretNode(o, schema, taken, armageddonTurrets));
+            // A raid's trigger regions (je_ro_01's, 03's and 08's script triggers, je_rd_05/06's cover tip), as Armageddon's
+            // trigger_region: its scripts' trigger words are Armageddon's own.
+            else if (raid && o.ClassHash == TriggerRegion)
+            {
+                if (ConvertTrigger(o, schema, taken) is { } trigger) made.Add(trigger);
+                else LeftOut("trigger_region (Armageddon's schema has none)");
+            }
             // An area defense's spawn regions (where its continuous attacks' squads appear) aren't made as the game's objects:
             // the guerrilla_campaign mod reads them from its campaign markers (spawn regions with their layer) and uses
             // those of the sets that are loaded.
-            else if (o.ClassHash == SpawnRegion) continue;
+            else if (o.ClassHash == SpawnRegion || PeopleClass(o.ClassHash)) continue;
+            // A house arrest's hostages, bodies, restricted areas and roadblock nodes: classes Armageddon hasn't, listed in
+            // house_arrest.txt for the campaign (GuerrillaHouseArrest).
+            else if (houseArrest && (o.ClassHash == NpcSpawnNode || o.ClassHash == RestrictedArea)) continue;
+            // Every set's roadblock nodes: in roadblocks.txt for the campaign (Armageddon has no class for them).
+            else if (o.ClassHash == RoadblockNode) continue;
             else if (o.ClassHash != RfgMover && o.ClassHash != GeneralMover && o.ClassHash != Item && o.ClassHash != Weapon && o.ClassHash != VehicleNode)
                 LeftOut($"{ClassName(schema, o.ClassHash)} (no converter)");
         }
@@ -320,6 +581,21 @@ public static class GuerrillaActivityLayers
             _ when o.Properties.ContainsKey(NameHashes.PropertyHash(name)) => Own(o, name),
             _ => Default(schema, "object_turret_spawn_node", name),
         }));
+    }
+
+    /// <summary>
+    /// A trigger region as Armageddon's trigger_region: the schema's new object (its defaults, at the region's place), each
+    /// property Guerrilla's region has of the same name taking Guerrilla's value (its shape, box, radius, kill type,
+    /// enabled; op where it has one). Null when the schema has no trigger_region.
+    /// </summary>
+    static ZoneObject? ConvertTrigger(GuerrillaZoneObject o, ZoneSchema schema, ISet<uint> taken)
+    {
+        if (schema.Class("trigger_region") is not { } cls) return null;
+        if (!taken.Add(o.Handle)) throw new InvalidDataException($"the handle {o.Handle:X8} is another object's");
+        var properties = cls.NewObject((o.BoundsMin + o.BoundsMax) / 2);
+        for (int i = 0; i < properties.Count; i++)
+            if (o.Properties.TryGetValue(properties[i].NameHash, out var own)) properties[i] = new NewProperty(own.Type, properties[i].NameHash, own.Value);
+        return Make(o, properties);
     }
 
     static ZoneObject Make(GuerrillaZoneObject o, IEnumerable<NewProperty> properties)

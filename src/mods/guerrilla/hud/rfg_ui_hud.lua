@@ -150,7 +150,8 @@ local function two_digits(number)
 	return "" .. number
 end
 
--- Parts of this document with nothing behind them in Armageddon yet.
+-- Parts of this document hidden at the start: with nothing behind them in Armageddon yet, or shown when needed
+-- (the radio box and its subtitle group: follow_radio).
 local HIDDEN = { "action_group", "radio_main", "radio_subtitle_group", "alert_level_group" }
 
 -- Guerrilla's alert light by level (its script's alert_level): the light's and its shine's colour (0 to 1,
@@ -1383,6 +1384,8 @@ local function build_meters()
 		"morale_change_anim", "morale_meter_fill_anim", "mission_unlock_anim", "mission_complete_anim", "mission_active_anim" }) do
 		vint_set_child_tween_state(find(name), TWEEN_STATE_DISABLED)
 	end
+	vint_set_property(find("bg1_alpha_twn_1"), "start_event", "rfg_ui_hud_control_started")
+	vint_set_property(find("morale_bg1_alpha_twn_1"), "start_event", "rfg_ui_hud_morale_started")
 	vint_set_property(find("meter_fill_scale_twn_2"), "end_event", "rfg_ui_hud_control_lowered")
 	vint_set_property(find("morale_change_anchor_twn_1"), "end_event", "rfg_ui_hud_morale_altered")
 	vint_set_property(find("control_meter_alpha_twn_2"), "end_event", "rfg_ui_hud_control_ended")
@@ -1392,12 +1395,29 @@ local function build_meters()
 	Meters.on = true
 end
 
--- Its end events (their sounds aside): play_control_sound_lower, play_morale_sound_alter, end_control, end_morale.
+-- Its start and end events, with their sounds (step 12d): play_control_sound_change, play_morale_sound_change,
+-- play_control_sound_lower, play_morale_sound_alter, end_control, end_morale.
+function rfg_ui_hud_control_started()
+	rfg_play_audio("HUD_CONTROL_CHANGE")
+end
+
+function rfg_ui_hud_morale_started()
+	rfg_play_audio("HUD_MORALE_CHANGE")
+end
+
 function rfg_ui_hud_control_lowered()
+	if Meters.control_went_down then
+		rfg_play_audio("HUD_CONTROL_LOWER")
+	end
 	Meters.control_done = true
 end
 
 function rfg_ui_hud_morale_altered()
+	if Meters.morale_went_down then
+		rfg_play_audio("HUD_MORALE_LOWER")
+	else
+		rfg_play_audio("HUD_MORALE_RAISE")
+	end
 	Meters.morale_done = true
 end
 
@@ -1562,6 +1582,9 @@ local function follow_meters()
 	local curr_time = vint_get_time_index()
 	if control_changed then
 		Meters.control_went_down = delta_control < 0
+		if Meters.control_went_down and Meters.control_done then
+			rfg_play_audio("HUD_CONTROL_LOWER")
+		end
 		local civilian_end_time = Meters.morale_start + Meters.morale_duration
 		local wait = 0
 		if curr_time <= civilian_end_time then
@@ -1576,6 +1599,13 @@ local function follow_meters()
 		elseif civ_change > 0 then
 			Meters.morale_went_down = false
 		end
+		if Meters.morale_done then
+			if Meters.morale_went_down then
+				rfg_play_audio("HUD_MORALE_LOWER")
+			else
+				rfg_play_audio("HUD_MORALE_RAISE")
+			end
+		end
 		local control_end_time = Meters.control_start + Meters.control_duration
 		local wait = 0
 		if curr_time <= control_end_time then
@@ -1584,6 +1614,147 @@ local function follow_meters()
 		morale_update(morale_pct, last_pct, civ_change, wait, district)
 		log("morale meter: " .. tostring(morale_pct) .. " (" .. tostring(civ_change) .. "), " .. tostring(district), true)
 	end
+end
+
+-- Guerrilla's radio box (step 12c): its radio_show, as RadioUpdate fed it each frame (hud_ui_process_radio_messages
+-- RM 0x8F4360); here rfg_radio() (guerrilla_hud's radio.cpp) gives the line guerrilla_voices plays: visible, header,
+-- body (the subtitle, plain text), duration, icon, show_msg_txt, show_as_radio, frequency ("248.3"), id. No values:
+-- nothing to show. A line said in person (show_as_radio false) shows its text in radio_subtitle_group. As Guerrilla:
+-- no portrait; the text only with subtitles on; a hidden HUD shows nothing.
+local Radio = { on = true, built = false, id = nil, visible = false, wrap = 0 }
+
+local function radio_fade(running)
+	local state = TWEEN_STATE_DISABLED
+	if running then
+		state = TWEEN_STATE_RUNNING
+	end
+	vint_set_property(find("radio_fade_alpha"), "state", state)
+	vint_set_property(find("radio_fade_anchor"), "state", state)
+end
+
+local function build_radio()
+	local scale_x = vint_get_property(find("radio_main"), "scale")
+	Radio.wrap = vint_get_property(find("radio_body_text"), "wrap_width") * scale_x
+	vint_set_property(find("radio_body_text_tween"), "end_event", "rfg_ui_hud_radio_text_end")
+	vint_set_property(find("radio_fade_alpha"), "end_event", "rfg_ui_hud_radio_fade_end")
+	radio_fade(false)
+	Radio.built = true
+end
+
+local function radio_show(visible, header, body, duration, icon, show_text, as_radio, frequency)
+	local main, group, body_text = find("radio_main"), find("radio_group"), find("radio_body_text")
+	vint_set_property(body_text, "visible", show_text)
+	vint_set_property(find("radio_bg_group"), "visible", show_text)
+	vint_set_property(find("radio_bg10"), "visible", false)
+	vint_set_property(find("radio_bg_cap10"), "visible", false)
+	local scale_x = vint_get_property(main, "scale")
+	local min_width = 370 * scale_x
+	vint_set_property(main, "alpha", 1.0)
+	vint_set_property(group, "alpha", 1.0)
+	vint_set_property(main, "visible", as_radio)
+	vint_set_property(find("radio_header_text"), "text_tag", header)
+	vint_set_property(body_text, "text_tag", body)
+	vint_set_property(find("radio_subtitle_text"), "text_tag", body)
+	vint_set_property(find("radio_subtitle_text_shadow"), "text_tag", body)
+	vint_set_property(body_text, "wrap_width", Radio.wrap)
+	-- The activity's icon takes the four meters' place.
+	local icon_image = find("radio_header_icon")
+	for i = 1, 4 do
+		vint_set_property(find("radio_meter_" .. i), "visible", icon == "" and as_radio)
+	end
+	if icon ~= "" then
+		vint_set_property(icon_image, "visible", as_radio)
+		vint_set_property(icon_image, "image", icon)
+		vint_set_property(icon_image, "scale", 1.2, 1.2)
+	else
+		vint_set_property(icon_image, "visible", false)
+	end
+	local width, height = vint_get_property(body_text, "screen_size")
+	if visible and not Radio.visible then
+		-- A new message: its text scrolls over its length when taller than a line.
+		local now = vint_get_time_index()
+		vint_set_property(find("radio_body_text_tween"), "duration", duration)
+		if height > 25 then
+			vint_set_property(find("radio_body_text_anim"), "start_time", now + 1)
+		else
+			vint_set_property(find("radio_body_text_anim"), "start_time", now)
+		end
+		vint_set_property(find("radio_header_anim"), "start_time", now)
+		vint_set_child_tween_state(find("radio_header_anim"), TWEEN_STATE_RUNNING)
+		vint_set_child_tween_state(find("radio_body_text_anim"), TWEEN_STATE_RUNNING)
+		vint_set_property(group, "visible", as_radio)
+		vint_set_property(find("mini_map_bg_2"), "visible", not as_radio)
+		vint_set_property(find("mini_map_bg_3"), "visible", not as_radio)
+		vint_set_property(find("radio_bg10"), "visible", as_radio and show_text)
+		vint_set_property(find("radio_bg_cap10"), "visible", as_radio and show_text)
+		radio_fade(false)
+	elseif not visible then
+		radio_fade(false)
+		vint_set_property(group, "anchor", -900, 80)
+		vint_set_property(group, "visible", false)
+		vint_set_property(find("mini_map_bg_2"), "visible", true)
+		vint_set_property(find("mini_map_bg_3"), "visible", true)
+	end
+	if width < min_width then
+		width = min_width
+	end
+	local back = find("radio_bg_group")
+	local back_x, back_y = vint_get_property(back, "anchor")
+	local text_x = vint_get_property(body_text, "anchor")
+	vint_set_property(back, "anchor", text_x + width / scale_x + 10, back_y)
+	local header_text, header_back = find("radio_header_text"), find("radio_header_bg")
+	local header_x, header_y = vint_get_property(header_back, "anchor")
+	local header_text_x = vint_get_property(header_text, "anchor")
+	local header_width = vint_get_property(header_text, "screen_size")
+	vint_set_property(header_back, "anchor", header_text_x + header_width / scale_x + 10, header_y)
+	local shadow = find("radio_header_shadow")
+	local shadow_width, shadow_height = vint_get_property(shadow, "screen_size")
+	vint_set_property(shadow, "screen_size", header_width + 2, shadow_height)
+	vint_set_property(find("radio_channel_text"), "text_tag", frequency)
+	vint_set_property(main, "visible", visible and as_radio)
+	vint_set_property(find("radio_subtitle_group"), "visible", visible and not as_radio and show_text)
+	Radio.visible = visible
+end
+
+-- Each frame: the message playing, a new one started afresh (Guerrilla's C++ wrote visible false between two).
+local function follow_radio()
+	if not Radio.on or _GetAnyGlobalSilent("rfg_radio") == nil then
+		return
+	end
+	if not Radio.built then
+		build_radio()
+	end
+	local visible, header, body, duration, icon, show_text, as_radio, frequency, id = rfg_radio()
+	if Hud_hidden or Map_open then
+		visible = nil
+	end
+	if not visible then
+		if Radio.id ~= nil then
+			radio_show(false, "", "", 0, "", false, true, "")
+			Radio.id = nil
+		end
+		return
+	end
+	if Radio.id ~= nil and Radio.id ~= id then
+		radio_show(false, "", "", 0, "", false, true, "")
+	end
+	Radio.id = id
+	radio_show(true, header, body, duration, icon, show_text, as_radio, frequency)
+end
+
+-- The text's tween ended: the box fades out (Guerrilla's radio_text_tween_end).
+function rfg_ui_hud_radio_text_end()
+	vint_set_property(find("radio_fade_out_anim"), "start_time", vint_get_time_index())
+	radio_fade(true)
+	vint_set_property(find("mini_map_bg_2"), "visible", true)
+	vint_set_property(find("mini_map_bg_3"), "visible", true)
+	vint_set_property(find("radio_bg10"), "visible", false)
+	vint_set_property(find("radio_bg_cap10"), "visible", false)
+end
+
+function rfg_ui_hud_radio_fade_end()
+	Radio.visible = false
+	radio_fade(false)
 end
 
 -- One frame: follows the player and the camera.
@@ -1603,6 +1774,11 @@ local function frame()
 		if not ok then
 			Meters.on = false
 			log("the control and morale meters stopped: " .. tostring(problem), true)
+		end
+		local radio_ok, radio_problem = pcall(follow_radio)
+		if not radio_ok then
+			Radio.on = false
+			log("the radio stopped: " .. tostring(radio_problem), true)
 		end
 	end
 	if Log_on and active and (Frames_logged < 3 or Frames_logged == 60) then

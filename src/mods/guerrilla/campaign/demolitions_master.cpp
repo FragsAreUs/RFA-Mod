@@ -42,6 +42,7 @@
 #include "tables.h"
 #include "world_objects.h"
 #include <algorithm>
+#include "voices/voices_api.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -693,6 +694,10 @@ protected:
             screenAsked_ = false;
             briefingTime_ = 0.0f;
             rfa::LogDetail("Demolitions master %s: the briefing", level_->name.c_str());
+            // hud_ui_activity_briefing_process (0x845750): the row's Radio_Message by DAN at the player, once.
+            if (!level_->radioMessage.empty() && !GuerrillaVoices_Say(level_->radioMessage.c_str(), "DAN"))
+                rfa::LogDetail("Demolitions master %s: its line %s not played (the voices part off or the line unknown)", level_->name.c_str(),
+                               level_->radioMessage.c_str());
         }
         if (step_ == Step::PregameBriefing) {
             briefingTime_ += seconds;
@@ -769,6 +774,9 @@ protected:
             rfa::Log("Demolitions master %s: its building is still down after %.0f s; the game didn't rebuild it", level_->name.c_str(), restoreTime_);
         listener_ = script::Listen(script::kBuildingDestroyedEvent, &BuildingDestroyed, this);
         step_ = Step::Active;
+        // finalize_activity_initialization (RM 0x7982B8): the clock's cue (game_audio.xtbl Clock_appears).
+        cueSecond_ = -1;
+        GuerrillaVoices_Interface("HUD_TIMER_STD_START");
         if (fadedOut_) {
             FadeIn(1, 0, kFadeSeconds);
             fadedOut_ = false;
@@ -814,6 +822,7 @@ protected:
             rangeTimer_ -= seconds;
             if (rangeTimer_ <= 0.0f) return Ending(false, OutOfRange);
         }
+        TimerCues();
         sweepTimer_ -= seconds;
         if (sweepTimer_ <= 0.0f) {
             sweepTimer_ = kNpcSweepPeriod;
@@ -879,6 +888,21 @@ private:
     void StopListening() {
         script::StopListening(listener_);
         listener_ = nullptr;
+    }
+
+    // get_display_time's cues (RM 0x76CD5C), on the whole seconds the clock shows: at 60 One_minute_remains
+    // (HUD_TIMER_STD_MINUTE), at 10 Ten_seconds_remains (_10SEC), from 4 down Final_seconds_remain (_SECOND) each second;
+    // each once (its last cued second, +0x4D8, kept only when one plays). Ours: on the countdowns only (the time limit's,
+    // the out-of-range one), not the time so far (what keeps Guerrilla's count-up clock quiet isn't read: I).
+    void TimerCues() {
+        if (rangeTimer_ <= 0.0f && level_->timeLimit <= 0) return;
+        const float shown = rangeTimer_ > 0.0f ? rangeTimer_ : timeRemaining_;
+        const int second = shown > 0.0f ? static_cast<int>(shown) : 0;
+        if (second == cueSecond_) return;
+        const char* cue = second == 60 ? "HUD_TIMER_STD_MINUTE" : second == 10 ? "HUD_TIMER_STD_10SEC" : second <= 4 ? "HUD_TIMER_STD_SECOND" : nullptr;
+        if (!cue) return;
+        cueSecond_ = second;
+        GuerrillaVoices_Interface(cue);
     }
 
     // get_display_time: the out-of-range countdown, else the countdown, else the time so far.
@@ -997,6 +1021,7 @@ private:
     Vector targetCenter_{};
     float targetRadius_ = 0.0f;
     float timeRemaining_ = 0.0f, elapsed_ = 0.0f, rangeTimer_ = 0.0f, postTimer_ = 0.0f, pollTimer_ = 0.0f, sweepTimer_ = 0.0f;
+    int cueSecond_ = -1;  // the clock's last cued second (get_display_time's +0x4D8)
     float briefingTime_ = 0.0f, resultsTime_ = 0.0f, fadeTime_ = 0.0f, restoreTime_ = 0.0f;
     float outOfAmmoTime_ = 0.0f, lastDamage_ = -1.0f, damageChangedAt_ = 0.0f;
     bool targetDown_ = false, success_ = false, targetIsBuilding_ = false;
@@ -1032,7 +1057,8 @@ Activity* MakeDemolitionsMaster() {
 
 bool NodeDone(unsigned node) {
     const auto found = g_done.find(node);
-    return (found != g_done.end() && found->second) || DeliveryNodeDone(node) || AreaDefenseNodeDone(node) || ConvoyNodeDone(node);
+    return (found != g_done.end() && found->second) || DeliveryNodeDone(node) || AreaDefenseNodeDone(node) || ConvoyNodeDone(node) ||
+           CourierNodeDone(node) || HouseArrestNodeDone(node) || RidingShotgunNodeDone(node) || RaidNodeDone(node);
 }
 
 bool DemolitionsScreen(Screen& screen) {
@@ -1055,6 +1081,11 @@ void ReloadProgress() {
     DeliveryReloadProgress();
     AreaDefenseReloadProgress();
     ConvoyReloadProgress();
+    CourierReloadProgress();
+    HouseArrestReloadProgress();
+    RidingShotgunReloadProgress();
+    RaidReloadProgress();
+    SpawnReloadProgress();
     for (const world::Object* node : world::OfClass("object_demolitions_master_node")) g_done[node->handle] = LoadProgress(*node).completed;
 }
 

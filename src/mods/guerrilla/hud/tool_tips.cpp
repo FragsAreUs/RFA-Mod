@@ -24,6 +24,7 @@
 #include "rfa_game.h"
 #include "keys.h"
 #include "tool_tips.h"
+#include "voices/voices_api.h"
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -349,6 +350,7 @@ void Step(double seconds, bool playerAlive) {
         }
         g_continueDown = false;
         ++g_version;
+        GuerrillaVoices_Interface("HUD_POPUP_TOOLTIP");  // Guerrilla's Tooltip_pop_ups (tool_tips_queue_process RM 0x8DA11B; step 12d)
         RFA_LOG_DETAIL_FIRST(100, "Tool tip %s shown%s", tip.name.c_str(), tip.pause ? " (the game paused until the continue key)" : "");
         return;
     }

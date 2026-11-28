@@ -81,8 +81,12 @@
 #include "story.h"
 #include "actions.h"
 #include "guards.h"
+#include "followers.h"
+#include "hostages.h"
 #include "squad_levels.h"
 #include "voices.h"
+#include "voices/voices_api.h"
+#include "confront.h"
 #include <intrin.h>
 #include <malloc.h>
 #include <algorithm>
@@ -336,6 +340,167 @@ void MakeRoomForPatrols() {
         else rfa::Log("Patrols: the pool holds %d, but the registration couldn't be replaced; the world's list keeps %d", kPatrols, kGamePatrols);
     }
     else rfa::Log("Patrols: the pool's constructor isn't as expected; the game keeps its %d (the world places more than fit in some places)", kGamePatrols);
+}
+
+// ---- Room for squads and their orders (step 10; the user, 2026-11-28: "do it as guerrilla does and if limits have to be
+// increased then I give permission")
+//
+// Riding shotgun's je_rs_06 puts its ten roadblocks up at once, as Guerrilla's: 30 squad objects (their people come
+// by distance, as Guerrilla's), with Jorge, the chasers and a busy world 80-95 of the game's (and Guerrilla's) 100;
+// each squad holds up to two orders, of the game's 200. So:
+// - object_squad 100 -> 160: its pool's constructor (0x811900: the set-up 0x71C5D0, a memory pool on the buffer inside
+//   the pool, 100 x (0x19C + 5) + 5 = 0xA2E9 pushed at 0x81191B, the count 100 at 0x81192F, the fill 0x811950) on a
+//   buffer of the mod's, and its registration (0xF33F40: nine pushes, then 0x4FAD90 on the type's entry 0x2160AA4)
+//   replaced by the same call with 160 (the world's list of squads as big; 160 doesn't fit its one-byte push);
+// - the orders 200 -> 320: the orders' pool (0x50A880, inside 0x12E52A0: the set-up 0x8E2140, 200 x 117 + 5 = 0x5B6D at
+//   0x50A89B, the count 200 as four bytes at 0x50A8AF, the fill 0x6E9510) on a buffer of the mod's; orders aren't
+//   world objects (no registration).
+// Each is checked to be as expected first; else the game keeps its own.
+auto const SetUpOrdersPool = reinterpret_cast<PoolSetUpFn>(0x8E2140);
+auto const FillSquadPool = reinterpret_cast<PoolFillFn>(0x811950);
+auto const FillOrdersPool = reinterpret_cast<PoolFillFn>(0x6E9510);
+constexpr DWORD kSquadPoolMake = 0x811900, kSquadBufferSize = 0x81191B, kSquadCount = 0x81192F, kSquadSize = 0x19C, kGameSquadBuffer = 0xA2E9;
+constexpr DWORD kOrdersPoolMake = 0x50A880, kOrdersBufferSize = 0x50A89B, kOrdersCount = 0x50A8AF, kOrdersSize = 0x70, kGameOrdersBuffer = 0x5B6D;
+constexpr int kGameSquads = 100, kSquads = 160, kGameOrders = 200, kOrders = 320;
+alignas(16) BYTE g_squadBuffer[PoolBytes(kSquads, kSquadSize)];
+alignas(16) BYTE g_ordersBuffer[PoolBytes(kOrders, kOrdersSize)];
+
+void* MakePoolOn(void* pool, PoolSetUpFn setUp, BYTE* buffer, DWORD size, PoolFillFn fill, int count) {
+    setUp(pool, nullptr);
+    alignas(16) BYTE mempool[0x60];  // the game's is 0x58 bytes on its stack
+    MempoolMake(mempool, nullptr, buffer, size, reinterpret_cast<const char*>(kPoolName), 1, 0);
+    fill(pool, nullptr, mempool, count);
+    MempoolEnd(mempool, nullptr);
+    return pool;
+}
+void* __fastcall MakeSquadPool(void* pool, void*) { return MakePoolOn(pool, PoolSetUp, g_squadBuffer, sizeof(g_squadBuffer), FillSquadPool, kSquads); }
+void* __fastcall MakeOrdersPool(void* pool, void*) {
+    return MakePoolOn(pool, SetUpOrdersPool, g_ordersBuffer, sizeof(g_ordersBuffer), FillOrdersPool, kOrders);
+}
+
+constexpr DWORD kSquadRegistration = 0xF33F40, kSquadTypeEntry = 0x2160AA4, kSquadRegisteredCount = 0xF33F49;
+constexpr PushedValue kSquadPushes[] = {
+    {0xF33F44, 0x80C320}, {0xF33F4B, 0xA320}, {0xF33F50, 0x80C370}, {0xF33F55, 0x80C350}, {0xF33F5A, 0x813EA0},
+    {0xF33F5F, 0x80C330}, {0xF33F64, 0x80C300}, {0xF33F69, 0xFC1864}, {0xF33F6E, kSquadTypeEntry},
+};
+void __cdecl RegisterSquads() {
+    RegisterType(reinterpret_cast<void*>(kSquadTypeEntry), nullptr, reinterpret_cast<const char*>(0xFC1864), 0x80C300, 0x80C330, 0x813EA0, 0x80C350,
+                 0x80C370, 0xA320 * kSquads / kGameSquads, kSquads, 0x80C320);
+}
+
+void MakeRoomForSquads() {
+    bool registration = *reinterpret_cast<const BYTE*>(kSquadRegisteredCount) == kGameSquads;
+    for (const PushedValue& push : kSquadPushes) registration = registration && rfa::CodeValue(push.at) == push.value;
+    // Both or neither: the pool and the world's list of squads.
+    if (registration && rfa::CodeValue(kSquadBufferSize) == kGameSquadBuffer && *reinterpret_cast<const BYTE*>(kSquadCount) == kGameSquads &&
+        rfa::ReplaceFunction(kSquadPoolMake, reinterpret_cast<void*>(&MakeSquadPool))) {
+        if (rfa::ReplaceFunction(kSquadRegistration, reinterpret_cast<void*>(&RegisterSquads)))
+            rfa::LogDetail("Squads: the game holds %d at once (its own %d), in its pool and the world's list", kSquads, kGameSquads);
+        else rfa::Log("Squads: the pool holds %d, but the registration couldn't be replaced; the world's list keeps %d", kSquads, kGameSquads);
+    } else {
+        rfa::Log("Squads: the pool's constructor or registration isn't as expected; the game keeps its %d", kGameSquads);
+    }
+    if (rfa::CodeValue(kOrdersBufferSize) == kGameOrdersBuffer && rfa::CodeValue(kOrdersCount) == static_cast<DWORD>(kGameOrders) &&
+        rfa::ReplaceFunction(kOrdersPoolMake, reinterpret_cast<void*>(&MakeOrdersPool)))
+        rfa::LogDetail("Squads' orders: the game holds %d (its own %d)", kOrders, kGameOrders);
+    else rfa::Log("Squads' orders: the pool's constructor isn't as expected; the game keeps its %d", kGameOrders);
+}
+
+// ---- Room for people (step 11; the user, 2026-11-28: "Raise them": npc 100 -> 200, ai_system 100 -> 200, the squads'
+// member-spawn cap 90 -> 190, weapon objects 256 -> 512)
+//
+// Guerrilla's raids send their waves as its table says: je_rd_11 holds about 68 people at once at its peak (56 EDF, its
+// guerrillas, a tank crew, the player), on top of the world's 40-70, past the game's (and Guerrilla's) 100. So:
+// - npc 100 -> 200: its pool's constructor (0x8AE840: the set-up 0x71C5D0, 100 x (0x1750 + 5) + 17 = 0x91D45 at
+//   0x8AE85B, the count 100 at 0x8AE86F, the fill 0x8AE890) on a buffer of the mod's, its registration (0xF375E0: nine
+//   pushes, then 0x4FAD90 on the type's entry 0x21DCE28) replaced by the same call with 200;
+// - ai_system 100 -> 200, one a person: its pool (0x437270: 100 x (0x828 + 5) + 9 = 0x3319D at 0x43728B, the count at
+//   0x43729F, the fill 0x4372C0) on a buffer of the mod's (not a world object: no registration);
+// - the squads' member spawn (object_squad::spawn_members 0x80D410) gives up while the world holds more than 90 people
+//   (cmp eax,5Ah at 0x80D424 on the world's count, 0x424480): a one-byte signed compare can't hold 190, so the count that
+//   one caller reads is the world's less 100 (90 there is 190 people);
+// - weapon objects 256 -> 512 (one held weapon a person, a turret's own): its pool (0x749910: 256 x (0x5E0 + 5) + 5 =
+//   0x5E505 at 0x74992B, the count as four bytes at 0x74993F, the fill 0x749960) and its registration (0xF28810).
+// Our own budgets (traffic's 90 people, walkers 90, the EDF reinforcements' 80) stay as they are: the new room is the
+// activities'. Each is checked to be as expected first; else the game keeps its own.
+auto const FillNpcPool = reinterpret_cast<PoolFillFn>(0x8AE890);
+auto const FillAiPool = reinterpret_cast<PoolFillFn>(0x4372C0);
+auto const FillWeaponPool = reinterpret_cast<PoolFillFn>(0x749960);
+constexpr DWORD kNpcPoolMake = 0x8AE840, kNpcBufferSize = 0x8AE85B, kNpcCount = 0x8AE86F, kNpcSize = 0x1750, kGameNpcBuffer = 0x91D45;
+constexpr DWORD kAiPoolMake = 0x437270, kAiBufferSize = 0x43728B, kAiCount = 0x43729F, kAiSize = 0x828, kGameAiBuffer = 0x3319D;
+constexpr DWORD kWeaponPoolMake = 0x749910, kWeaponBufferSize = 0x74992B, kWeaponCount = 0x74993F, kWeaponSize = 0x5E0, kGameWeaponBuffer = 0x5E505;
+constexpr int kGameNpcs = 100, kNpcs = 200, kGameWeapons = 256, kWeapons = 512;
+constexpr int kGameMemberCap = 90, kMemberCap = 190;
+alignas(16) BYTE g_npcBuffer[PoolBytes(kNpcs, kNpcSize)];
+alignas(16) BYTE g_aiBuffer[PoolBytes(kNpcs, kAiSize)];
+alignas(16) BYTE g_weaponBuffer[PoolBytes(kWeapons, kWeaponSize)];
+
+void* __fastcall MakeNpcPool(void* pool, void*) { return MakePoolOn(pool, PoolSetUp, g_npcBuffer, sizeof(g_npcBuffer), FillNpcPool, kNpcs); }
+void* __fastcall MakeAiPool(void* pool, void*) { return MakePoolOn(pool, PoolSetUp, g_aiBuffer, sizeof(g_aiBuffer), FillAiPool, kNpcs); }
+void* __fastcall MakeWeaponPool(void* pool, void*) { return MakePoolOn(pool, PoolSetUp, g_weaponBuffer, sizeof(g_weaponBuffer), FillWeaponPool, kWeapons); }
+
+constexpr DWORD kNpcRegistration = 0xF375E0, kNpcTypeEntry = 0x21DCE28, kNpcRegisteredCount = 0xF375E9;
+constexpr PushedValue kNpcPushes[] = {
+    {0xF375E4, 0x8A8D90}, {0xF375EB, 0x91D80}, {0xF375F0, 0x8A8DE0}, {0xF375F5, 0x8A8DC0}, {0xF375FA, 0x6228B0},
+    {0xF375FF, 0x8A8DA0}, {0xF37604, 0x8A8D70}, {0xF37609, 0xFCAA24}, {0xF3760E, kNpcTypeEntry},
+};
+void __cdecl RegisterNpcs() {
+    RegisterType(reinterpret_cast<void*>(kNpcTypeEntry), nullptr, reinterpret_cast<const char*>(0xFCAA24), 0x8A8D70, 0x8A8DA0, 0x6228B0, 0x8A8DC0,
+                 0x8A8DE0, 0x91D80 * kNpcs / kGameNpcs, kNpcs, 0x8A8D90);
+}
+constexpr DWORD kWeaponRegistration = 0xF28810, kWeaponTypeEntry = 0x1901B28;
+constexpr PushedValue kWeaponPushes[] = {
+    {0xF28814, 0x720470}, {0xF28819, 0x100}, {0xF2881E, 0x5E540}, {0xF28823, 0x7204C0}, {0xF28828, 0x7204A0},
+    {0xF2882D, 0x6228B0}, {0xF28832, 0x720480}, {0xF28837, 0x720450}, {0xF2883C, 0xF83A88}, {0xF28841, kWeaponTypeEntry},
+};
+void __cdecl RegisterWeapons() {
+    RegisterType(reinterpret_cast<void*>(kWeaponTypeEntry), nullptr, reinterpret_cast<const char*>(0xF83A88), 0x720450, 0x720480, 0x6228B0, 0x7204A0,
+                 0x7204C0, 0x5E540 * kWeapons / kGameWeapons, kWeapons, 0x720470);
+}
+
+// The member spawn's count (see above): the world's people less 100 for its one caller.
+constexpr DWORD kWorldNpcCount = 0x424480, kMemberCapCall = 0x80D41F, kMemberCapCompare = 0x80D426, kAfterMemberCapCall = 0x80D424;
+using WorldNpcCountFn = int(__fastcall*)(void* world, void* unused);
+WorldNpcCountFn g_worldNpcCount;
+int __fastcall WorldNpcCount(void* world, void* unused) {
+    const int count = g_worldNpcCount(world, unused);
+    return reinterpret_cast<DWORD>(_ReturnAddress()) == kAfterMemberCapCall ? count - (kMemberCap - kGameMemberCap) : count;
+}
+
+bool Pushes(const PushedValue* pushes, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (rfa::CodeValue(pushes[i].at) != pushes[i].value) return false;
+    return true;
+}
+
+void MakeRoomForPeople() {
+    // npc and its registration, and ai_system with it: all three or none.
+    const bool npcAsExpected = rfa::CodeValue(kNpcBufferSize) == kGameNpcBuffer && *reinterpret_cast<const BYTE*>(kNpcCount) == kGameNpcs &&
+                               *reinterpret_cast<const BYTE*>(kNpcRegisteredCount) == kGameNpcs && Pushes(kNpcPushes, std::size(kNpcPushes)) &&
+                               rfa::CodeValue(kAiBufferSize) == kGameAiBuffer && *reinterpret_cast<const BYTE*>(kAiCount) == kGameNpcs;
+    if (!npcAsExpected) {
+        rfa::Log("People: the pools' constructors or the registration aren't as expected; the game keeps its %d", kGameNpcs);
+    } else if (rfa::ReplaceFunction(kAiPoolMake, reinterpret_cast<void*>(&MakeAiPool)) && rfa::ReplaceFunction(kNpcPoolMake, reinterpret_cast<void*>(&MakeNpcPool)) &&
+               rfa::ReplaceFunction(kNpcRegistration, reinterpret_cast<void*>(&RegisterNpcs))) {
+        rfa::LogDetail("People: the game holds %d at once (its own %d, Guerrilla's %d), with as many AI", kNpcs, kGameNpcs, kGameNpcs);
+        // The member spawn's cap with them: its compare and its call checked first.
+        const DWORD callTarget = static_cast<DWORD>(kMemberCapCall + 5) + rfa::CodeValue(kMemberCapCall + 1);
+        if (*reinterpret_cast<const BYTE*>(kMemberCapCompare) == kGameMemberCap && callTarget == kWorldNpcCount) {
+            g_worldNpcCount = reinterpret_cast<WorldNpcCountFn>(rfa::HookFunction(kWorldNpcCount, 7, reinterpret_cast<void*>(&WorldNpcCount)));
+            if (g_worldNpcCount) rfa::LogDetail("People: a squad's members come until the world holds %d (the game's %d)", kMemberCap, kGameMemberCap);
+            else rfa::Log("People: could not hook the world's people count; squads' members stop at %d", kGameMemberCap);
+        } else {
+            rfa::Log("People: the squads' member spawn isn't as expected; its members stop at %d", kGameMemberCap);
+        }
+    } else {
+        rfa::Log("People: only part of the raise took; the game may hold fewer than %d", kNpcs);
+    }
+    // Weapon objects.
+    if (rfa::CodeValue(kWeaponBufferSize) == kGameWeaponBuffer && rfa::CodeValue(kWeaponCount) == static_cast<DWORD>(kGameWeapons) &&
+        Pushes(kWeaponPushes, std::size(kWeaponPushes)) && rfa::ReplaceFunction(kWeaponPoolMake, reinterpret_cast<void*>(&MakeWeaponPool)) &&
+        rfa::ReplaceFunction(kWeaponRegistration, reinterpret_cast<void*>(&RegisterWeapons)))
+        rfa::LogDetail("Weapons: the game holds %d weapon objects (its own %d)", kWeapons, kGameWeapons);
+    else rfa::Log("Weapons: the pool's constructor or registration isn't as expected; the game keeps its %d", kGameWeapons);
 }
 
 // ---- Room for Guerrilla's squads' members (the user, 2026-11-06: "Yes, raise it")
@@ -2423,7 +2588,11 @@ void __cdecl GameplayFrame() {
     StoryFrame(InOurWorld());    // Guerrilla's story people at the safehouses (story.cpp)
     ActionsFrame(InOurWorld());  // Guerrilla's action nodes for the people under them (actions.cpp)
     GuardsFrame(InOurWorld());   // Guerrilla's guard posts (guards.cpp)
+    HostagesFrame(InOurWorld());   // the campaign's tied hostages, the player's one-off action (hostages.cpp)
+    FollowersFrame(InOurWorld());  // Guerrilla's escort squad as followers (followers.cpp)
     VoicesFrame(InOurWorld());   // Guerrilla's pain, death, spotting and grenade lines (voices.cpp)
+    GuerrillaVoices_Frame();     // guerrilla_voices' radio queue (step 12c)
+    ConfrontFrame(InOurWorld()); // Guerrilla's restricted-area warnings (confront.cpp, step 12c)
     SquadLevelsFrame(InOurWorld());  // Guerrilla's squads' weapons by level (squad_levels.cpp)
     const DWORD now = GetTickCount();
     if (now - g_lastCheck < 1000) return;
@@ -2468,6 +2637,8 @@ void guerrilla_people::Init() {
     g_animStringsInit = reinterpret_cast<AnimStringsInitFn>(rfa::HookFunction(kAnimStringsInit, kAnimStringsInitPrologue, reinterpret_cast<void*>(&AnimStringsInit)));
     if (!g_animStringsInit) rfa::Log("Animation names: could not hook the pool's start-up; it keeps its 128 KB (too few for Guerrilla's people and vehicles)");
     MakeRoomForPatrols();
+    MakeRoomForSquads();
+    MakeRoomForPeople();
     MakeRoomForSquadMembers();
     MakeRoomForLoadouts();
     MakeRoomForSpawnResources();
@@ -2520,6 +2691,7 @@ void guerrilla_people::Init() {
         if (!g_humanJump) rfa::Log("Jump: could not hook the jump; a jump turned down isn't written in the log");
     }
     g_gameplayFrame = reinterpret_cast<GameplayFrameFn>(rfa::HookFunction(kGameplayFrame, kGameplayFramePrologue, reinterpret_cast<void*>(&GameplayFrame)));
+    ConfrontInit();  // the EDF's warning shot in a restricted area: weapon::fire wrapped (confront.cpp, step 12c)
     if (!g_gameplayFrame) rfa::Log("Could not hook the gameplay update; Guerrilla's sides are set only at a level's start, and the people's loading isn't reported");
     g_squadStaticSpawn = reinterpret_cast<SquadStaticSpawnFn>(rfa::HookFunction(kSquadStaticSpawn, kSquadStaticSpawnPrologue, reinterpret_cast<void*>(&SquadStaticSpawn)));
     if (!g_squadStaticSpawn) rfa::Log("Squads: could not hook the static spawn; a standing squad of several with no spawn points under its node doesn't spawn");

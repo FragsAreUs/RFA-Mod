@@ -75,8 +75,13 @@ void LoadBaseData() {
         data.controlLimit = row.Number("control_limit", 1.0f);
         if (const tables::Element* groups = row.Child("script_groups"))
             for (const tables::Element* group : groups->Children("script_group_name")) data.scriptGroups.push_back(group->text);
+        // base_activity_data::load: the layer_file_N names; when their objects are made, from the row's own
+        // layer_load_time ("At Start" sets load_layer_at_start; anything else, or none, is "At Init", the table's
+        // default). Some rows put an "At Init" inside managed_layer_info, where Guerrilla doesn't look.
         if (const tables::Element* layers = row.Child("managed_layer_info"))
-            for (const tables::Element& layer : layers->children) data.layers.push_back(layer.text);
+            for (const tables::Element& layer : layers->children)
+                if (_strnicmp(layer.name.c_str(), "layer_file_", 11) == 0 && !layer.text.empty()) data.layers.push_back(layer.text);
+        data.layersAtStart = _stricmp(row.Text("layer_load_time").c_str(), "At Start") == 0;
         data.minAlertCap = AlertCapFrom(row.Text("min_alert_cap"), 0);
         data.maxAlertCap = AlertCapFrom(row.Text("max_alert_cap"), 3);
         if (const tables::Element* voice = row.Child("voice_info")) data.voice = voice->Text("voice_type");
@@ -298,6 +303,9 @@ bool Activity::Initialize() {
     if (modal_) SetLastSpawned(node_, mode_);
     ChangeInterface(Interface::Ready);
     ChangeState(State::Ready);
+    // Its "At Init" layers' objects made now, as it's offered (activity_base::create_managed_layer unless
+    // load_layer_at_start): a courier's patrol and squad nodes, an area defense's given vehicle.
+    if (layersRequested_ && data_ && !data_->layersAtStart) managed_layers::Create(data_->name.c_str());
     return true;
 }
 
@@ -320,7 +328,8 @@ bool Activity::Start() {
     if (data_) liberation::SetAlertCap(data_->minAlertCap, data_->maxAlertCap);
     ChangeInterface(Interface::Running);
     ChangeState(State::Running);
-    // Its "At Start" layers' objects made (activity_base::create_managed_layer), behind the start's fade.
+    // Its "At Start" layers' objects made (activity_base::create_managed_layer), behind the start's fade (an "At Init"
+    // set made at initialize isn't made twice: Create checks it's serialized).
     if (layersRequested_ && data_) managed_layers::Create(data_->name.c_str());
     return true;
 }
@@ -629,6 +638,11 @@ void Init() {
     Register(MakeContinuousAttack());
     Register(MakeAreaDefense());
     Register(MakeConvoy());
+    Register(MakeCourier());
+    Register(MakeHouseArrest());
+    Register(MakeRidingShotgun());
+    Register(MakeRaidDefend());
+    Register(MakeRaidAttack());
     InitializeCriticalSection(&g_reportsLock);
     g_reportsLockMade = true;
     StartDamageFeeds();
@@ -776,14 +790,27 @@ int GuerrillaCampaign_Activity(GuerrillaCampaignActivity* info) {
     g_shown = {};
     if (!Playing()) return 0;
     // The running kind's: demolitions master's (briefing, corner panel, results), else Transporter's corner panel, else
-    // area defense's (its corner panel, timer and a win's stamp), else the convoy's corner panel.
+    // area defense's (its corner panel, timer and a win's stamp), else the convoy's corner panel (and its stamp), else
+    // the courier's (and his).
     if (!activities::DemolitionsScreen(g_shown) || g_shown.screen == 0) {
         g_shown = {};
         if (!activities::DeliveryScreen(g_shown) || g_shown.screen == 0) {
             g_shown = {};
             if (!activities::AreaDefenseScreen(g_shown) || g_shown.screen == 0) {
                 g_shown = {};
-                if (!activities::ConvoyScreen(g_shown) || g_shown.screen == 0) return 0;
+                if (!activities::ConvoyScreen(g_shown) || g_shown.screen == 0) {
+                    g_shown = {};
+                    if (!activities::CourierScreen(g_shown) || g_shown.screen == 0) {
+                        g_shown = {};
+                        if (!activities::HouseArrestScreen(g_shown) || g_shown.screen == 0) {
+                            g_shown = {};
+                            if (!activities::RidingShotgunScreen(g_shown) || g_shown.screen == 0) {
+                                g_shown = {};
+                                if (!activities::RaidScreen(g_shown) || g_shown.screen == 0) return 0;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -812,6 +839,7 @@ int GuerrillaCampaign_Activity(GuerrillaCampaignActivity* info) {
     info->distance = g_shown.distance.c_str();
     info->count = g_shown.count.c_str();
     info->strength = g_shown.strength.c_str();
+    for (int i = 0; i < 3; ++i) info->hostage[i] = g_shown.hostage[i].c_str();
     return 1;
 }
 
@@ -884,14 +912,21 @@ int GuerrillaCampaign_UsePrompt() {
     using namespace campaign::activities;
     if (!guerrilla_campaign::Running() || !campaign::Playing()) return 0;
     if (const int icon = DemolitionsUsePrompt()) return icon;
+    if (const int icon = HouseArrestUsePrompt()) return icon;
+    if (const int icon = RidingShotgunUsePrompt()) return icon;
+    if (const int icon = RaidUsePrompt()) return icon;
     return AreaDefenseUsePrompt();
 }
 
 // The rings on the minimap's ground now (render_regions): demolitions master's play area, green (50, 200, 50, 80),
-// red (200, 50, 50, 255) while the 5 s back into it are counting. How many were written.
+// red (200, 50, 50, 255) while the 5 s back into it are counting; a courier's. How many were written.
 int GuerrillaCampaign_MapRings(GuerrillaCampaignMapRing* rings, int most) {
     using namespace campaign;
     if (!rings || most <= 0 || !guerrilla_campaign::Running() || !Playing()) return 0;
+    // A raid's circle (render_regions RM 0x76EED0: grey while offered, green while running).
+    if (const int raid = activities::RaidRings(rings, most); raid > 0) return raid;
+    // The courier's (render_icons' dark ring round his dropped case, render_regions' chase ring at him: courier.cpp).
+    if (const int courier = activities::CourierRings(rings, most); courier > 0) return courier;
     activities::Screen screen;
     // Area defense's ring while it runs (render_regions RM 0x76A020: add_decal of CIRCLE_FILLED_OUTLINE, Area_radius,
     // green 50, 200, 50, 150; it doesn't change while the player is out of it).
@@ -928,7 +963,12 @@ int GuerrillaCampaign_MapRings(GuerrillaCampaignMapRing* rings, int most) {
 int GuerrillaCampaign_TakePlayerDeath() {
     using namespace campaign;
     if (!guerrilla_campaign::Running() || !Playing()) return 0;
-    return activities::DeliveryTakePlayerDeath() || activities::AreaDefenseTakePlayerDeath() ? 1 : 0;
+    // (Guerrilla's order: house arrest, then Collateral Damage, then the Transporter and area defense.)
+    return activities::RaidTakePlayerDeath() || activities::HouseArrestTakePlayerDeath() || activities::RidingShotgunTakePlayerDeath() ||
+                   activities::DeliveryTakePlayerDeath() ||
+                   activities::AreaDefenseTakePlayerDeath()
+               ? 1
+               : 0;
 }
 
 // guerrilla_save's reload at a spot runs again: a retry's start is set up (delivery.cpp).
@@ -957,8 +997,10 @@ int GuerrillaCampaign_MapIcons(GuerrillaCampaignIcon* icons, int most) {
         icon.color = 0xFF007777;
         icon.onWorldMap = 1;
     }
-    // Each kind's own (render_icons, while it is offered, starting or running): the convoy's.
-    for (activities::Mode mode : {activities::Convoy}) {
+    // Each kind's own (render_icons, while it is offered, starting or running): the convoy's, the courier's, the house
+    // arrest's.
+    for (activities::Mode mode : {activities::Convoy, activities::Courier, activities::HouseArrest, activities::VehicleRail, activities::RaidDefend,
+                                  activities::RaidAttack}) {
         const activities::Activity* activity = activities::Get(mode);
         if (!activity || count >= most || !activity->WasInitialized()) continue;
         count += activity->MapIcons(icons + count, most - count);

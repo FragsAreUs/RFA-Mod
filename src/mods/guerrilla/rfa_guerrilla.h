@@ -1,5 +1,5 @@
 // rfa_guerrilla.dll: the mods that bring Red Faction: Guerrilla's world and campaign into Armageddon, in one DLL.
-// Its nine parts each have a folder of their own here (campaign\, gear\, ...), and each keeps the name it had as a
+// Its ten parts each have a folder of their own here (campaign\, gear\, ...), and each keeps the name it had as a
 // DLL of its own (guerrilla_campaign.dll, ...): its switch under [Mods] (guerrilla_campaign=, ...), its name in the
 // log and its data folder in mods\ (mods\guerrilla_campaign\, ...).
 //
@@ -19,6 +19,11 @@ namespace guerrilla_campaign {
 void Init();
 bool Running();
 }  // namespace guerrilla_campaign
+
+namespace guerrilla_cover {
+void Init();
+bool Running();
+}  // namespace guerrilla_cover
 
 namespace guerrilla_gear {
 void Init();

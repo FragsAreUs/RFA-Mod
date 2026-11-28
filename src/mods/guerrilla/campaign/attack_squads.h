@@ -38,6 +38,16 @@ struct Order {
     // Its people made at once wherever it is (squad_flags force_spawn): Armageddon makes a squad's people only once it
     // has been within 150 m of the player (its inside_load_dist), so a squad sent from farther waits empty until then.
     bool forceSpawn = false;
+    // Other orders on the target than Attack (Armageddon's types, 0x110212C: Standard 1, Defend 2, Attack 3, Patrol 5 on
+    // an object_patrol), under the squad's own team (its definition's) rather than the EDF's, and facing as given (the
+    // matrix's rows: right, up, forward; null: facing the target). For Guerrilla's courier: Patrol on his route's patrol,
+    // at the patrol's own place and matrix (activity_initialize RM 0x7B1E00).
+    int orders = 3;
+    bool ownTeam = false;
+    const float* orientation = nullptr;
+    // Orders at the place itself with no target object (target left kNone): Guerrilla's WAIT at a house arrest's start
+    // object, which Armageddon has no class for (informant_spawn RM 0x7B20B0).
+    bool atPlace = false;
 };
 
 enum class Made { Made, Wait, Failed };
@@ -87,6 +97,13 @@ void RetireLeaving(BYTE* player);
 // A squad taken away now, seen or not (behind a fade: an activity's clean-up): its chase given back, its people, its
 // vehicle (unless the player is in it) and its squad object removed.
 void RemoveNow(Squad& squad);
+
+// New orders for a squad that is there (Armageddon's node re-order: 0x425090, 0x509B90, 0x80F6F0): orders of a type on a
+// target object (Defend 2 on a bounding box, Attack 3 on a person), under a team. False when the squad, the target or
+// the orders' room isn't there.
+bool Reorder(DWORD squad, int orders, int team, DWORD target);
+// A squads.xtbl squad's team (its definition's +0xC; -1 for no such squad).
+int TeamOfSquad(const std::string& squad);
 
 // How many squads are leaving (let go, their people or objects not yet gone).
 size_t Leaving();

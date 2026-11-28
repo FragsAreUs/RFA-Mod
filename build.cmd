@@ -94,15 +94,15 @@ rem source file each, in one DLL. The loader skips their old DLLs if an older bu
 cl %CFLAGS% /DNDEBUG /I"%IMGUI%" /LD "%ROOT%src\mods\rfa_qol\*.cpp" %IMGUI_CORE% /Fe"%OUT%\mods\rfa_qol.dll" /link /IMPLIB:rfa_qol.lib /MAP:"%OUT%\mods\rfa_qol.map" user32.lib psapi.lib dbghelp.lib >> "%LOG%" 2>&1 || goto :fail
 rem live_analysis_mcp.exe: standalone MCP server for live analysis
 cl %CFLAGS% "%ROOT%src\mods\rfa_qol\live_analysis_mcp.cpp" /Fe"%OUT%\live_analysis_mcp.exe" >> "%LOG%" 2>&1 || goto :fail
-rem rfa_guerrilla.dll: the mods for Guerrilla's world and campaign, nine parts in one DLL (src\mods\guerrilla\:
-rem campaign, gear, hud, kiosks, people, save, vehicles, voices, world). Each part compiles into a folder of its
+rem rfa_guerrilla.dll: the mods for Guerrilla's world and campaign, ten parts in one DLL (src\mods\guerrilla\:
+rem campaign, cover, gear, hud, kiosks, people, save, vehicles, voices, world). Each part compiles into a folder of its
 rem own as it did when it was a DLL of its own (two parts have a tables.cpp), gear, hud and vehicles with ImGui for their
 rem F7 windows; then one link, with ImGui's core files once. The loader skips the parts' old DLLs
 rem (guerrilla_world.dll, ...) if an older build left them in bin\mods.
 set "GUERRILLA=%ROOT%src\mods\guerrilla"
 set "GOBJ=%OBJ%\rfa_guerrilla"
 if exist "%GOBJ%" rd /s /q "%GOBJ%"
-for %%p in (campaign kiosks people save voices world) do (
+for %%p in (campaign cover kiosks people save voices world) do (
     mkdir "%GOBJ%\%%p"
     cl %CFLAGS% /I"%GUERRILLA%" /c "%GUERRILLA%\%%p\*.cpp" /Fo"%GOBJ%\%%p\\" >> "%LOG%" 2>&1 || goto :fail
 )
@@ -113,7 +113,7 @@ for %%p in (gear hud vehicles) do (
 mkdir "%GOBJ%\main"
 cl %CFLAGS% /I"%GUERRILLA%" /c "%GUERRILLA%\rfa_guerrilla.cpp" /Fo"%GOBJ%\main\\" >> "%LOG%" 2>&1 || goto :fail
 cl %CFLAGS% /DNDEBUG /I"%IMGUI%" /c %IMGUI_CORE% /Fo"%GOBJ%\main\\" >> "%LOG%" 2>&1 || goto :fail
-cl %CFLAGS% /LD "%GOBJ%\main\*.obj" "%GOBJ%\campaign\*.obj" "%GOBJ%\gear\*.obj" "%GOBJ%\hud\*.obj" "%GOBJ%\kiosks\*.obj" "%GOBJ%\people\*.obj" "%GOBJ%\save\*.obj" "%GOBJ%\vehicles\*.obj" "%GOBJ%\voices\*.obj" "%GOBJ%\world\*.obj" /Fe"%OUT%\mods\rfa_guerrilla.dll" /link /IMPLIB:rfa_guerrilla.lib /MAP:"%OUT%\mods\rfa_guerrilla.map" user32.lib >> "%LOG%" 2>&1 || goto :fail
+cl %CFLAGS% /LD "%GOBJ%\main\*.obj" "%GOBJ%\campaign\*.obj" "%GOBJ%\cover\*.obj" "%GOBJ%\gear\*.obj" "%GOBJ%\hud\*.obj" "%GOBJ%\kiosks\*.obj" "%GOBJ%\people\*.obj" "%GOBJ%\save\*.obj" "%GOBJ%\vehicles\*.obj" "%GOBJ%\voices\*.obj" "%GOBJ%\world\*.obj" /Fe"%OUT%\mods\rfa_guerrilla.dll" /link /IMPLIB:rfa_guerrilla.lib /MAP:"%OUT%\mods\rfa_guerrilla.map" user32.lib >> "%LOG%" 2>&1 || goto :fail
 rem guerrilla_hud's scripts, which editor\GuerrillaBuilder.exe packs with Guerrilla's HUD documents (the part's
 rem data folder keeps its old name).
 xcopy /i /y /q "%GUERRILLA%\hud\*.lua" "%OUT%\mods\guerrilla_hud" >nul || goto :fail

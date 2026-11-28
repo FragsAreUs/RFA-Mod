@@ -39,6 +39,7 @@ struct Area {
     unsigned handle = 0;
     std::string zone;
     bool disabled = false, allowAmbientPeople = false;
+    bool disabledAtStart = false;  // as the file has it (a house arrest's layer's: disabled until its run enables it)
     std::vector<Point> yellow, warning;
     float minX = 0, minZ = 0, maxX = 0, maxZ = 0;  // the yellow polygon's box
 };
@@ -118,7 +119,7 @@ void Init() {
         int disabled = 0, ambient = 0;
         if (!(in >> handle >> area.zone >> disabled >> ambient)) continue;
         area.handle = static_cast<unsigned>(strtoul(handle.c_str(), nullptr, 16));
-        area.disabled = disabled != 0;
+        area.disabled = area.disabledAtStart = disabled != 0;
         area.allowAmbientPeople = ambient != 0;
         area.yellow = ReadPolygon(in);
         area.warning = ReadPolygon(in);
@@ -139,10 +140,20 @@ void Init() {
 
 void Enter() {
     g_playerIn = -1;
+    for (Area& area : g_areas) area.disabled = area.disabledAtStart;
     if (!g_said) {
         g_said = true;
         if (!g_areas.empty()) rfa::LogDetail("restricted_areas.txt: %u of Guerrilla's restricted areas (its EDF bases)", static_cast<unsigned>(g_areas.size()));
     }
+}
+
+bool SetDisabled(unsigned handle, bool disabled) {
+    for (Area& area : g_areas)
+        if (area.handle == handle) {
+            area.disabled = disabled;
+            return true;
+        }
+    return false;
 }
 
 void Frame() {

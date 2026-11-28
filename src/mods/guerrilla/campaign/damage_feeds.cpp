@@ -35,6 +35,7 @@
 #include "campaign_api.h"
 #include "activity_base.h"
 #include "friendly_fire.h"
+#include "people/people_api.h"
 #include <intrin.h>
 #include <string.h>
 
@@ -181,6 +182,9 @@ void GuerrillaCampaign_HumanDamaged(const void* record, float done) {
     if (!record || !guerrilla_campaign::Running() || !(done > 0.0f)) return;
     BYTE* victim = *static_cast<BYTE* const*>(record);
     BYTE* attacker = *reinterpret_cast<BYTE* const*>(static_cast<const BYTE*>(record) + 4);
+    // For guerrilla_people's voices (step 12c P6: friendly fire's lines and the "well done" ones): every person hit by
+    // another person, the player too, lethal hits too (an object's type +0x7A: 0 a human).
+    if (victim && attacker && attacker != victim && attacker[0x7A] == 0) GuerrillaPeople_HumanHit(victim, attacker);
     if (!victim || *reinterpret_cast<const float*>(victim + 0xF24) <= 0.0f) return;
     using IsNpcFn = bool(__fastcall*)(BYTE* human, void* unused);
     if (!reinterpret_cast<IsNpcFn>(0x461130)(victim, nullptr)) return;
