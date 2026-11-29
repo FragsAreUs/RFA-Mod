@@ -14,6 +14,7 @@
 #include "liberation.h"
 #include "roadblocks.h"
 #include "vehicle_rails.h"
+#include "world_objects.h"
 #include "vehicles/vehicles_api.h"
 
 namespace campaign::words {
@@ -233,6 +234,49 @@ void __cdecl ActivitySpawn(Args args) {
     activities::Reinstate(activities::ByScript, false);
     activities::RaidStart(AsObject(args[0]));
 }
+// activity_restore_object (Armageddon's 0x91CDB0 -> register_restorable_object_list 0x507080 -> 0x506FD0): the list
+// put in a farray<unsigned,800> (0x507110 made, 0x500520 emptied, 0x425830 full, 0x747300 added, 0x926130 ended),
+// registered by the activity node's handle (restore_list_create, 0x506E20), then, the node looked up as an object, the
+// same for each of its children of its own type. Guerrilla's (RM 0xB217D0) does the same and says nothing of a node
+// that isn't an object; Armageddon's reports it ("Missing object (%08x) for register_restorable_object_list", level 7,
+// on screen). In our worlds Guerrilla's activity nodes (raid nodes, courier end points, ...) are the world build's data
+// (Armageddon has none of their classes), so ours: the list registered by the node's handle as the game's, and the
+// node's children of its class taken from the world data (2026-11-28 22:25: 22 such lines from the raid scripts).
+using ListStepFn = void(__fastcall*)(void* list, void* unused);
+auto const ListMake = reinterpret_cast<ListStepFn>(0x507110);
+auto const ListEmpty = reinterpret_cast<ListStepFn>(0x500520);
+auto const ListFull = reinterpret_cast<bool(__fastcall*)(void* list, void* unused)>(0x425830);
+auto const ListAdd = reinterpret_cast<void(__fastcall*)(void* list, void* unused, const unsigned* handle)>(0x747300);
+auto const ListEnd = reinterpret_cast<ListStepFn>(0x926130);
+auto const RestoreListCreate = reinterpret_cast<void(__cdecl*)(unsigned node, void* list)>(0x506E20);
+constexpr size_t kRestoreListBytes = 0xCA0;  // the game's is 0xC94 bytes on its stack (800 handles and the array's own)
+
+void RegisterRestoreList(unsigned node, void* list, int depth) {
+    RestoreListCreate(node, list);
+    const world::Object* object = world::Find(node);
+    if (!object || depth >= 8) return;
+    for (const world::Object* child : world::OfClass(object->objectClass.c_str()))
+        if (child->parent == node && child->handle != node) RegisterRestoreList(child->handle, list, depth + 1);
+}
+
+void __cdecl ActivityRestoreObject(Args args) {
+    const unsigned node = AsObject(args[0]);
+    const unsigned* handles = AsObjectList(args[1]);
+    if (node == kNoObject) {
+        RFA_LOG_FIRST(4, "Scripts: activity_restore_object without an activity node (as the game's: \"Invalid activity node handle\")");
+        return;
+    }
+    alignas(16) BYTE list[kRestoreListBytes];
+    ListMake(list, nullptr);
+    ListEmpty(list, nullptr);
+    for (const unsigned* h = handles; h && *h != kNoObject; ++h) {
+        if (ListFull(list, nullptr)) break;
+        ListAdd(list, nullptr, h);
+    }
+    RegisterRestoreList(node, list, 0);
+    ListEnd(list, nullptr);
+}
+
 // The raids' (raids.cpp): raid_register_object (RM 0xB21890), set_raid_regions (0xB21970), start_raid (0xB27E60),
 // release_squad_to_manager (0xB219D0: activity_release_squad, the squad offered to the running activities).
 void __cdecl RaidRegisterObjectWord(Args args) { activities::RaidRegisterObject(AsObject(args[0]), AsObjectList(args[1])); }
@@ -335,6 +379,7 @@ const Word kWords[] = {
     {Kind::Function, "player_has_radiation_upgrade", {{}, 0}, Bool, nullptr},
     // ---- Raids
     {Kind::Action, "raid_register_object", {{Object, ObjectList}, 2}, Void, Callback(&RaidRegisterObjectWord)},
+    {Kind::Action, "activity_restore_object", {{Object, ObjectList}, 2}, Void, Callback(&ActivityRestoreObject)},  // Armageddon's, for our nodes
     {Kind::Action, "set_raid_regions", {{Object, Bool, Object, Object, Object}, 5}, Void, Callback(&SetRaidRegionsWord)},
     {Kind::Action, "start_raid", {{Object}, 1}, Void, Callback(&StartRaidWord)},
     {Kind::Event, "raid_complete", {{Object, Handle}, 2}, Void, Callback(&RaidComplete)},

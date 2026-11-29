@@ -58,7 +58,9 @@
 #include <array>
 #include <bitset>
 #include <deque>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -423,6 +425,35 @@ void Install(const Word* words, size_t count) {
 // entered again by the same thread). A script's group handle is its +0x20 (-1 for none).
 namespace {
 void* const kScriptPool = reinterpret_cast<void*>(0x25274FC);
+
+// The pool's room (2026-11-28 22:03, v0.8.0-beta: the first raid script read stopped the game with "Too many action
+// scripts executing at the same time!", action_script.cpp line 699 = 0x2BB in 0x916360, the reader's <script>: the pool
+// gave none). Its server is the pool's first word; its free count the word at the server's +0x0E (0x917AC0 takes one
+// while it's above 0). A file takes one for each <script> in it, so it's read only when they fit.
+int ScriptsFree() {
+    const BYTE* server = *reinterpret_cast<BYTE* const*>(kScriptPool);
+    return server ? *reinterpret_cast<const WORD*>(server + 0x0E) : 0;
+}
+
+// How many <script> a file of ours holds (the world build's, in overrides\build\pc\cache\guerrilla\world\, or at
+// the top of the cache from a build before the part folders); -1 if it isn't there.
+int ScriptsIn(const char* file) {
+    const std::wstring cache = rfa::RootDir() + L"\\overrides\\build\\pc\\cache\\";
+    std::wstring name;
+    for (const char* c = file; *c; ++c) name += static_cast<wchar_t>(static_cast<unsigned char>(*c));
+    for (const wchar_t* folder : {L"guerrilla\\world\\", L""}) {
+        std::ifstream in(cache + folder + name, std::ios::binary);
+        if (!in) continue;
+        std::stringstream text;
+        text << in.rdbuf();
+        const std::string all = text.str();
+        int count = 0;
+        for (size_t at = all.find("<script>"); at != std::string::npos; at = all.find("<script>", at + 1)) ++count;
+        return count;
+    }
+    return -1;
+}
+constexpr int kScriptsUnknown = 16;  // the room asked for a file that isn't ours (its count not known)
 constexpr int kRunningList = 0, kFiredList = 1, kGroupList = 2;
 constexpr DWORD kScriptGroup = 0x20;
 using PoolFirstFn = BYTE*(__fastcall*)(void* pool, void* unused, int list);
@@ -456,6 +487,98 @@ std::vector<BYTE*> OfGroup(int list, int group) {
 
 bool ReaderOn() { return g_loadScript != nullptr; }
 
+// ---- Room for Guerrilla's scripts (the user's standing OK for needed raises; 2026-11-28 22:12 the script pool had 1
+// free at the first read, and no raid script fitted)
+//
+// Armageddon makes its script system's pools for ONE item each (it keeps the system, its missions don't use it), each
+// from its static initializer, as the patrols' and squad members' pools are made (guerrilla_people.cpp): the pool set
+// up, a memory pool on the buffer inside the pool object (+0x30, 1 x (item + 5) + 5 bytes), its fill for the count, the
+// memory pool ended. A <script> past the first stops the game ("Too many action scripts executing at the same time!",
+// 0x916360), and so would a node, an event, a function or an action past theirs. The mod makes each on a buffer of its
+// own with Guerrilla's count (RM PDB: object_pool<action_script,2048,4>, <script_atom,15360,1>, <script_event,4096,1>,
+// <script_function,7168,1>, <script_action,6144,1>; matched by item size: Guerrilla's atom 20, event 32, function 36
+// and action 16 bytes are these pools' items), after checking every constructor is the game's. The timers' (64) and
+// variables' (512) pools are Guerrilla's counts already.
+namespace {
+struct ScriptPool {
+    DWORD constructor;  // thiscall: the pool (from its static initializer)
+    DWORD setUp;        // its first call: the pool set up (thiscall: the pool)
+    DWORD fill;         // its fill (thiscall: the pool, the memory pool, the count)
+    DWORD itemBytes;
+    int ours;           // Guerrilla's count (the game's is 1)
+    const char* name;
+    BYTE* buffer;
+    DWORD bufferBytes;
+};
+constexpr DWORD ScriptPoolBytes(int count, DWORD item) { return count * (item + 5) + 64; }  // as guerrilla_people's PoolBytes
+alignas(16) BYTE g_scriptsBuffer[ScriptPoolBytes(2048, 0x24)];
+alignas(16) BYTE g_atomsBuffer[ScriptPoolBytes(15360, 0x14)];
+alignas(16) BYTE g_eventsBuffer[ScriptPoolBytes(4096, 0x20)];
+alignas(16) BYTE g_functionsBuffer[ScriptPoolBytes(7168, 0x24)];
+alignas(16) BYTE g_actionsBuffer[ScriptPoolBytes(6144, 0x10)];
+ScriptPool g_scriptPools[] = {
+    {0x917FD0, 0x918020, 0x47F530, 0x24, 2048, "scripts", g_scriptsBuffer, sizeof(g_scriptsBuffer)},
+    {0x9286D0, 0x71C5D0, 0x9A87B0, 0x14, 15360, "atoms (nodes)", g_atomsBuffer, sizeof(g_atomsBuffer)},
+    {0x924290, 0x71C5D0, 0x758220, 0x20, 4096, "events", g_eventsBuffer, sizeof(g_eventsBuffer)},
+    {0x924C70, 0x71C5D0, 0x47F530, 0x24, 7168, "functions", g_functionsBuffer, sizeof(g_functionsBuffer)},
+    {0x9287B0, 0x71C5D0, 0xA34760, 0x10, 6144, "actions", g_actionsBuffer, sizeof(g_actionsBuffer)},
+};
+using PoolStepFn = void(__fastcall*)(void* pool, void* unused);
+using PoolFillFn = void(__fastcall*)(void* pool, void* unused, void* mempool, int count);
+using MempoolMakeFn = void*(__fastcall*)(void* mempool, void* unused, void* buffer, DWORD size, const char* name, int one, int zero);
+using MempoolEndFn = void(__fastcall*)(void* mempool, void* unused);
+auto const MempoolMake = reinterpret_cast<MempoolMakeFn>(0x428240);
+auto const MempoolEnd = reinterpret_cast<MempoolEndFn>(0x427F40);
+const char* const kPoolName = reinterpret_cast<const char*>(0xF7101C);  // "object pool", as the game's constructors name it
+
+// Where a call instruction (E8) goes, or 0 if it isn't one.
+DWORD CallTarget(DWORD at) {
+    if (*reinterpret_cast<const BYTE*>(at) != 0xE8) return 0;
+    return at + 5 + static_cast<DWORD>(*reinterpret_cast<const int*>(at + 1));
+}
+
+// The constructor as the game's: its set-up call (+0x0C), the memory pool's (+0x26) on (item + 5) + 5 bytes (the push
+// at +0x1A), the count 1 (the push at +0x2B), its fill call (+0x34), the memory pool's end (+0x3C).
+bool ScriptPoolAsExpected(const ScriptPool& p) {
+    const auto byteAt = [](DWORD at) { return *reinterpret_cast<const BYTE*>(at); };
+    return CallTarget(p.constructor + 0x0C) == p.setUp && CallTarget(p.constructor + 0x26) == 0x428240 && byteAt(p.constructor + 0x1A) == 0x6A &&
+           byteAt(p.constructor + 0x1B) == p.itemBytes + 10 && byteAt(p.constructor + 0x2B) == 0x6A && byteAt(p.constructor + 0x2C) == 1 &&
+           CallTarget(p.constructor + 0x34) == p.fill && CallTarget(p.constructor + 0x3C) == 0x427F40;
+}
+
+// What the game's constructor does, on the mod's buffer and with Guerrilla's count.
+template <size_t I>
+void* __fastcall MakeScriptPool(void* pool, void*) {
+    const ScriptPool& p = g_scriptPools[I];
+    reinterpret_cast<PoolStepFn>(p.setUp)(pool, nullptr);
+    alignas(16) BYTE mempool[0x60];  // the game's is 0x58 bytes on its stack
+    MempoolMake(mempool, nullptr, p.buffer, p.bufferBytes, kPoolName, 1, 0);
+    reinterpret_cast<PoolFillFn>(p.fill)(pool, nullptr, mempool, p.ours);
+    MempoolEnd(mempool, nullptr);
+    return pool;
+}
+template <size_t... I>
+constexpr std::array<void*, sizeof...(I)> ScriptPoolMakers(std::index_sequence<I...>) {
+    return {reinterpret_cast<void*>(&MakeScriptPool<I>)...};
+}
+}  // namespace
+
+void MakeRoomForScripts() {
+    const auto makers = ScriptPoolMakers(std::make_index_sequence<sizeof(g_scriptPools) / sizeof(g_scriptPools[0])>());
+    // All or none: a pool of scripts made bigger without its nodes' would only move the stop.
+    for (const ScriptPool& p : g_scriptPools)
+        if (!ScriptPoolAsExpected(p)) {
+            rfa::Log("Scripts: the %s pool's constructor (0x%06lX) isn't as expected; the script pools keep the game's 1 each (a script file may not fit)",
+                     p.name, p.constructor);
+            return;
+        }
+    for (size_t i = 0; i < makers.size(); ++i) {
+        const ScriptPool& p = g_scriptPools[i];
+        if (rfa::ReplaceFunction(p.constructor, makers[i])) rfa::LogDetail("Scripts: the game holds %d %s (its own 1)", p.ours, p.name);
+        else rfa::Log("Scripts: couldn't replace the %s pool's constructor; it keeps the game's 1", p.name);
+    }
+}
+
 bool FilesLocked() { return *reinterpret_cast<const volatile BYTE*>(0x290A67D) != 0; }
 
 // The game's own synchronous read while its files are locked (0x540840, reading gamestart_lvl.txt in play): the lock's
@@ -466,18 +589,31 @@ auto const BeginLockedRead = reinterpret_cast<void(__cdecl*)()>(0xA44EA0);
 auto const EndLockedRead = reinterpret_cast<void(__cdecl*)()>(0xA44EF0);
 
 bool g_lastLocked = false;  // the last LoadFile read nothing because the files were locked
+bool g_lastFull = false;    // ... because the game's script pool hadn't room for its scripts
 
 void SetWorldTest(bool (*guerrillaWorld)()) { g_guerrillaWorld = guerrillaWorld; }
 
 const char* WhyNotRead() {
     if (g_lastLocked) return "not read now: the game's files are locked (a level streaming in)";
+    if (g_lastFull) return "not read: the game's script pool has no room for its scripts";
     return ReaderOn() ? "not found or not read (build the world again with GuerrillaBuilder.exe)"
                       : "not read: Guerrilla's script words are off (Scripts=0 under [GuerrillaCampaign] in rfa_mods.ini)";
 }
 
 bool LoadFile(const char* file) {
     g_lastLocked = false;
+    g_lastFull = false;
     if (!g_loadScript) return false;
+    {
+        const int free = ScriptsFree(), scripts = ScriptsIn(file);
+        RFA_LOG_FIRST(1, "Scripts: the game's script pool has %d free at the first read (%s: %d scripts)", free, file, scripts);
+        if (free < (scripts < 0 ? kScriptsUnknown : scripts)) {
+            g_lastFull = true;
+            RFA_LOG_FIRST(8, "Scripts: %s not read: the game's script pool has %d free, the file %d scripts (a read would stop the game)", file, free,
+                          scripts);
+            return false;
+        }
+    }
     if (FilesLocked()) {
         if (!Playing()) {  // a level loading (or none in): no read now
             g_lastLocked = true;

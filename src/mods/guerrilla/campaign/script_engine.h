@@ -203,6 +203,11 @@ void AddHandleKind(const char* tag, HandleLookup lookup);
 // Hooks the script reader (once). False if the game's code couldn't be hooked.
 bool HookScriptReader();
 
+// Room for Guerrilla's scripts: the script system's pools Armageddon makes for one item each (its scripts, atoms,
+// events, functions and actions) made on the mod's buffers with Guerrilla's counts. Call it before the game's own
+// initializers run (the mod's start).
+void MakeRoomForScripts();
+
 // Which worlds the words are for: before each script file is read, Guerrilla's words (and the reader's Guerrilla-only
 // tags) are put in where `guerrillaWorld` says the world is one of Guerrilla's, and Armageddon's own definitions of the
 // same words are put back elsewhere, so Armageddon's missions played in the same session keep theirs. Without a test

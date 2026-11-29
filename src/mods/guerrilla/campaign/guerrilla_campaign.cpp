@@ -225,6 +225,8 @@ void guerrilla_campaign::Init() {
         rfa::LogDetail("Off (Enabled=0 in [GuerrillaCampaign])");
         return;
     }
+    // Before the game's own initializers run (the mods are loaded first): its script pools hold one item each.
+    script::MakeRoomForScripts();
     g_worlds = SplitList(rfa::IniString(L"GuerrillaCampaign", L"Worlds", L"rfg"));
     liberation::Init();
     difficulty::Init();
