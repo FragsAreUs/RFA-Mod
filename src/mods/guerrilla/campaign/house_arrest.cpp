@@ -61,6 +61,7 @@
 #include "people/people_api.h"
 #include "campaign_api.h"
 #include "liberation.h"
+#include "marker_looks.h"
 #include "messages.h"
 #include "restricted_areas.h"
 #include "roadblocks.h"
@@ -1009,6 +1010,7 @@ private:
         const float turn[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         const Vector at{h.point->place.op[0], h.point->place.op[1] + kMarkerUp, h.point->place.op[2]};
         h.marker = EffectsPlay(number, &at.x, turn, true, kNone, -1, kNone, false, 0, 0);
+        markers::TintedMarkerLook(h.marker, markers::kOrange);  // enable_objective_highlights: Highlight_colors[1]
     }
     void HideMarker(Hostage& h) {
         if (h.marker >= 0)
@@ -1291,7 +1293,7 @@ private:
         if (scriptsLoaded_ || !house_) return;
         const std::string file = "terr01_" + house_->row->name + ".scriptx";
         if (!script::LoadFile(file.c_str())) {
-            rfa::LogDetail("House arrest %s: no script %s (build the world again with GuerrillaBuilder.exe)", Name(), file.c_str());
+            RFA_LOG_FIRST(4, "House arrest %s: its script %s %s", Name(), file.c_str(), script::WhyNotRead());
             return;
         }
         scriptsLoaded_ = true;

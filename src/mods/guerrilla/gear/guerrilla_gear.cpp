@@ -853,15 +853,17 @@ auto const IsFineAiming = reinterpret_cast<bool(__cdecl*)(const BYTE* player)>(0
 constexpr DWORD kZoomState = 0x17E4;
 constexpr int kZoomFineAim = 2, kZoomScope = 3;
 constexpr int kZoomControl = 0x1D, kZoomToggleControl = 0x1E;
+constexpr int kPrimaryAttackControl = 0x11, kAltAttackControl = 0x12, kMeleeAttackControl = 0x13;
 auto const ControlHeld = reinterpret_cast<bool(__cdecl*)(int control, int controller, int unused)>(0x4E4800);
 const int* const kLocalController = reinterpret_cast<const int*>(0x11C0580);
-const float* const kMoveInputX = reinterpret_cast<const float*>(0x11BE7C4);  // this frame's movement input
+// This frame's movement, in the world (the controls step turns the stick or keys by the camera, 0x4DA22D): x and z.
+const float* const kMoveInputX = reinterpret_cast<const float*>(0x11BE7C4);
 const float* const kMoveInputY = reinterpret_cast<const float*>(0x11BE7C0);
-constexpr int kPrimaryAttack = 0x11, kAltAttack = 0x12, kMeleeAttack = 0x13;
-constexpr ULONGLONG kFightingMs = 1500;  // after the last attack he keeps facing the camera this long
+const float* const kCameraForward = reinterpret_cast<const float*>(0x11B9CA8);  // the camera's forward (x, y, z)
+// Backing up: the movement more than this from the camera's forward (S, and S with A or D: the keys' 135 degrees).
+constexpr float kBackingUpCos = -0.38268343f;  // cos(112.5 degrees), between the side keys' 90 and the diagonals' 135
 
 BYTE* g_liftedEntry;        // the character entry whose "always face target" the mod has lifted, if any
-ULONGLONG g_lastAttack;
 const char* g_walkLogged;   // the set last logged walking free
 const char* g_stillLogged;  // the set last logged standing still
 
@@ -873,37 +875,69 @@ bool PlaysSet(const BYTE* human, const char* setName) {
     return name && _stricmp(name, setName) == 0;
 }
 
-// How the player turns this frame: to the camera (as Armageddon has it), to where he walks, or not at
-// all (standing still).
-enum class Facing { Camera, Walking, Still };
+// How the player turns this frame, by Guerrilla's rule (human_set_steering_heading_offset, RM 0xA2D4E0; the user,
+// 2026-11-28: Guerrilla's movement for Mason, and "Guerrilla's, everywhere" for Darius): moving, he turns to where he
+// goes, combat ready or not; standing, nothing turns him unless he is combat ready (Guerrilla's
+// human_spinebend_rotate_body, RM 0xAB63F0: standing and combat ready his body turns to the camera's aim); in fine aim
+// or a scope he faces the camera (Guerrilla's player+0xDCC 0x400, set as he goes into fine aim). Armageddon's own sprint
+// turns him itself, and a dodge holds him on its own facing (its hold {7, 0x200B}): the mod leaves both alone. Combat
+// ready is Guerrilla's timer (movement.cpp). Guerrilla's slow walk (half a stick) turns him not at all; Armageddon has
+// no such walk on the keyboard, and a pad's half stick turns him as a run does here.
+enum class Facing { Camera, Walking, Still, Left };  // Left: the game's own this frame (a dodge holds him)
 
-// Darius or Mason, on foot, not sprinting (Armageddon's own sprint already turns him free), not aiming
-// and not attacking (nor in the moment after): moving, he walks free; standing, he stays as he is.
+constexpr DWORD kHeldByAction = 0x6F0;  // human: the action that holds him, {kind, value} (as kHeldBy below)
+constexpr int kDodgeSlot = 0x200B;      // the slot Armageddon's dodge plays in and holds him by
+
 Facing PlayerFacing(BYTE* player, const char** why) {
     *why = "not Darius or Mason";
     const bool mason = PlaysSet(player, kMasonSet);
     if (!mason && !PlaysSet(player, kDariusSet)) return Facing::Camera;
     *why = "not on foot";
     if (*reinterpret_cast<const int*>(player + kOnFootState) != 0) return Facing::Camera;
+    *why = "dodging";
+    const int* heldBy = reinterpret_cast<const int*>(player + kHeldByAction);
+    if (heldBy[0] == 7 && heldBy[1] == kDodgeSlot) return Facing::Left;
     *why = "sprinting";
     if (*reinterpret_cast<const DWORD*>(player + kPlayerStateFlags) & kSprinting) return Facing::Camera;
     const int controller = *kLocalController;
-    const ULONGLONG now = GetTickCount64();
-    if (ControlHeld(kPrimaryAttack, controller, 0) || ControlHeld(kAltAttack, controller, 0) || ControlHeld(kMeleeAttack, controller, 0))
-        g_lastAttack = now;
-    // Aiming (the user, 2026-11-13: "we can still do the 360 movment when adsing"): fine aim (0x8BB2F0), a scope, or
-    // the aim button held, whichever comes first; the plain walk is the only one that turns him all round.
     *why = "aiming";
     const int zoom = *reinterpret_cast<const int*>(player + kZoomState);
     if (IsFineAiming(player) || zoom == kZoomFineAim || zoom == kZoomScope || ControlHeld(kZoomControl, controller, 0) ||
         ControlHeld(kZoomToggleControl, controller, 0))
         return Facing::Camera;
-    *why = "an attack button in the last 1.5 s";
-    if (now - g_lastAttack < kFightingMs) return Facing::Camera;
-    *why = "walking";
-    if ((*kMoveInputX) * (*kMoveInputX) + (*kMoveInputY) * (*kMoveInputY) > 0.0001f) return Facing::Walking;
+    const float moveX = *kMoveInputX, moveZ = *kMoveInputY;
+    const float move = std::sqrt(moveX * moveX + moveZ * moveZ);
+    if (!movement::GuerrillaRules()) {
+        // The earlier movement ([GuerrillaGear] GuerrillaMovement=0): 360 degrees walking, the camera's way for 1.5 s
+        // after an attack button, standing still not turned.
+        static ULONGLONG lastAttack = 0;
+        const ULONGLONG now = GetTickCount64();
+        if (ControlHeld(kPrimaryAttackControl, controller, 0) || ControlHeld(kAltAttackControl, controller, 0) ||
+            ControlHeld(kMeleeAttackControl, controller, 0))
+            lastAttack = now;
+        *why = "an attack button in the last 1.5 s (earlier movement)";
+        if (now - lastAttack < 1500) return Facing::Camera;
+        *why = "moving (earlier movement)";
+        if (move > 0.01f) return Facing::Walking;
+        *why = "standing still (earlier movement)";
+        return Facing::Still;
+    }
+    if (move > 0.01f) {
+        // Backing up (S, and its diagonals) he backpedals facing the camera's way, combat ready or not: Guerrilla's turn
+        // is the run blended by the sideways part of where he goes, none straight back (movement.cpp), and the user:
+        // "Make S backpedal in every state except sprint" (sprinting is the game's own, above). Armageddon's own rule
+        // does that: he faces the camera's way and its tree plays the run back.
+        const float cameraX = kCameraForward[0], cameraZ = kCameraForward[2];
+        const float camera = std::sqrt(cameraX * cameraX + cameraZ * cameraZ);
+        *why = "backing up";
+        if (camera > 0.01f && (moveX * cameraX + moveZ * cameraZ) / (move * camera) < kBackingUpCos) return Facing::Camera;
+        *why = "moving";
+        return Facing::Walking;
+    }
+    *why = "combat ready, standing";
+    if (movement::CombatReady()) return Facing::Camera;
     *why = "standing still";
-    return Facing::Still;  // Darius too (the user, 2026-11-12: "Darius too")
+    return Facing::Still;
 }
 
 // ---- Guerrilla's attacks that hold Mason where he stands (see the top)
@@ -1005,127 +1039,6 @@ void GiveCameraLookat(BYTE* entry) {
     }
 }
 
-// ---- Why the player turns standing still (a diagnostic: log only, nothing changes)
-//
-// Standing still the mod zeroes the heading step's turn, yet Mason still turned with the camera (the
-// user, 2026-11-12). The rest of a human's turning is the movement step's (0x89D0C0, cdecl: the human;
-// once a frame): it points him along a direction it picks (his steering, human+0x62C, rotated by the
-// heading step's turn; the camera's own way in camera mode 8, 0x11B9C40) and either sets his facing to
-// it or turns him through the stand-turn step (0x89BAD0, cdecl: the human, an angle), which adds the
-// playing animation's own turn (0xD8B700) to the angle. Both are wrapped to measure his heading before
-// and after while he stands still, and the heading step measures what turned him anywhere else.
-constexpr DWORD kMovementStep = 0x89D0C0;
-constexpr size_t kMovementStepPrologue = 9;  // push ebp / mov ebp,esp / sub esp,260h
-constexpr DWORD kStandTurn = 0x89BAD0;
-constexpr size_t kStandTurnPrologue = 6;     // push ebp / mov ebp,esp / sub esp,5Ch
-using MovementStepFn = void(__cdecl*)(BYTE* human);
-using StandTurnFn = void(__cdecl*)(BYTE* human, float angle);
-MovementStepFn g_movementStep;
-StandTurnFn g_standTurn;
-const int* const kCameraMode = reinterpret_cast<const int*>(0x11B9C40);
-constexpr DWORD kSteering = 0x62C;           // human: the way he is steered
-constexpr DWORD kForward = 0x28;             // human: his facing (the orientation's third row)
-constexpr float kRadiansToDegrees = 57.2957795f;
-constexpr float kNoticeableTurn = 0.004f;    // about a quarter of a degree
-constexpr int kMaxStillTurnLines = 24;
-
-bool g_watchingStill;          // the player stands still this frame
-float g_headingAsked;          // the heading step's turn this frame, before the mod zeroes it
-bool g_inMovementStep;
-float g_standTurned, g_standAsked, g_movementTurned;
-float g_lastStillYaw;
-bool g_haveStillYaw;
-int g_stillTurnLines;
-ULONGLONG g_nextStillTurnLog;
-const char* g_lastFacingWhy;
-int g_facingWhyLines;
-
-float Yaw(const BYTE* human) {
-    const float* forward = reinterpret_cast<const float*>(human + kForward);
-    return std::atan2(forward[0], forward[2]);
-}
-
-float Wrapped(float angle) {
-    while (angle > 3.14159265f) angle -= 6.28318531f;
-    while (angle < -3.14159265f) angle += 6.28318531f;
-    return angle;
-}
-
-bool StillTurnLogDue() {
-    const ULONGLONG now = GetTickCount64();
-    if (g_stillTurnLines >= kMaxStillTurnLines || now < g_nextStillTurnLog) return false;
-    g_nextStillTurnLog = now + 400;
-    ++g_stillTurnLines;
-    return true;
-}
-
-void __cdecl StandTurn(BYTE* human, float angle) {
-    if (!g_inMovementStep || !human) {
-        g_standTurn(human, angle);
-        return;
-    }
-    const float before = Yaw(human);
-    g_standTurn(human, angle);
-    g_standTurned += Wrapped(Yaw(human) - before);
-    g_standAsked += angle;
-}
-
-void __cdecl MovementStep(BYTE* human) {
-    if (!g_watchingStill || !human || human != LocalPlayer()) {
-        g_movementStep(human);
-        return;
-    }
-    const float before = Yaw(human);
-    g_standTurned = g_standAsked = 0.0f;
-    g_inMovementStep = true;
-    g_movementStep(human);
-    g_inMovementStep = false;
-    const float turned = Wrapped(Yaw(human) - before);
-    g_movementTurned += turned;
-    if (std::fabs(turned) < kNoticeableTurn || !StillTurnLogDue()) return;
-    const float* steering = reinterpret_cast<const float*>(human + kSteering);
-    rfa::LogDetail("Still turn: %s turned %.1f degrees in the movement step standing still: %.1f in the stand-turn step "
-             "(asked %.1f, so %.1f the animation's own turn), %.1f set by the movement step itself; the heading "
-             "step asked %.1f (zeroed); steering (%.2f, %.2f, %.2f); camera mode %d; held: %s",
-             PlaysSet(human, kMasonSet) ? "Mason" : "Darius", turned * kRadiansToDegrees,
-             g_standTurned * kRadiansToDegrees, g_standAsked * kRadiansToDegrees,
-             (g_standTurned - g_standAsked) * kRadiansToDegrees, (turned - g_standTurned) * kRadiansToDegrees,
-             g_headingAsked * kRadiansToDegrees, steering[0], steering[1], steering[2], *kCameraMode,
-             IsHeld(human) ? "yes" : "no");
-}
-
-// From the heading step, once a frame: says why he faces the camera when he stands without walking
-// free (once for each reason), and what turned him since the last frame outside the movement step.
-void WatchStillFacing(BYTE* player, Facing facing, const char* why) {
-    if (!rfa::DetailLog()) return;  // a diagnosis, with Log=1
-    const bool standing = facing != Facing::Walking;
-    if (standing && why != g_lastFacingWhy && g_facingWhyLines < kMaxStillTurnLines) {
-        g_lastFacingWhy = why;
-        ++g_facingWhyLines;
-        rfa::LogDetail("Still turn: standing, %s %s (%s)", PlaysSet(player, kMasonSet) ? "Mason" : "Darius",
-                 facing == Facing::Still ? "keeps his heading" : "faces the camera", why);
-    }
-    const float yaw = Yaw(player);
-    if (facing == Facing::Still && g_watchingStill && g_haveStillYaw) {
-        const float elsewhere = Wrapped(yaw - g_lastStillYaw - g_movementTurned);
-        if (std::fabs(elsewhere) >= kNoticeableTurn && StillTurnLogDue())
-            rfa::LogDetail("Still turn: %s turned %.1f degrees standing still outside the movement step (camera mode %d)",
-                     PlaysSet(player, kMasonSet) ? "Mason" : "Darius", elsewhere * kRadiansToDegrees, *kCameraMode);
-    }
-    g_watchingStill = facing == Facing::Still;
-    g_lastStillYaw = yaw;
-    g_haveStillYaw = true;
-    g_movementTurned = 0.0f;
-}
-
-void WatchStillTurns() {
-    g_movementStep = reinterpret_cast<MovementStepFn>(
-        rfa::HookFunction(kMovementStep, kMovementStepPrologue, reinterpret_cast<void*>(&MovementStep)));
-    g_standTurn = reinterpret_cast<StandTurnFn>(
-        rfa::HookFunction(kStandTurn, kStandTurnPrologue, reinterpret_cast<void*>(&StandTurn)));
-    if (!g_movementStep || !g_standTurn) rfa::Log("Still turn: could not wrap the movement step; no \"Still turn:\" lines");
-}
-
 // ---- Standing still, he looks ahead
 //
 // Guerrilla's player_do_frame sets Mason's look-at (human_set_look_at_target: his place + a direction x
@@ -1137,15 +1050,18 @@ void WatchStillTurns() {
 // Armageddon's player looks where the camera aims: its spine bend step (in 0x89BC50, at 0x89BD65) and its
 // heading step (0x84CBC6) take the look direction from 0x868700 (cdecl: the human, out: the direction
 // from his eye to what he looks at), so standing still, his feet kept, his torso and head twisted to the
-// camera's aim, up to about 145 degrees: behind him when the camera looked at his front. While he stands
-// still (the heading step's "standing still": Mason or Darius, on foot, not moving, aiming, attacking or
-// sprinting) that direction is his own forward (human+0x28), as Guerrilla's idle Mason's; aiming,
-// attacking or moving, it is the game's as before.
+// camera's aim, up to about 145 degrees: behind him when the camera looked at his front, and backing up he ran toward
+// the camera with his head and torso turned back to it (the user, 2026-11-28: "when reloading we will try to look
+// behind him when moving backwards"). So, as Guerrilla's: while he isn't combat ready (Guerrilla's timer, movement.cpp;
+// a reload alone doesn't make him ready) and isn't aiming, standing or moving, that direction is his own forward
+// (human+0x28); combat ready or aiming it is the game's, along the camera.
+constexpr DWORD kForward = 0x28;             // human: his facing (the orientation's third row)
+constexpr float kRadiansToDegrees = 57.2957795f;
 constexpr DWORD kLookVector = 0x868700;
 constexpr size_t kLookVectorPrologue = 6;  // push ebp / mov ebp,esp / sub esp,4Ch
 using LookVectorFn = void(__cdecl*)(BYTE* human, float* out);
 LookVectorFn g_lookVector;
-const BYTE* g_lookAhead = nullptr;  // the player while the heading step finds him standing still
+const BYTE* g_lookAhead = nullptr;  // the player while the heading step finds him not combat ready and not aiming
 ULONGLONG g_lookAheadAt = 0;        // when it last did (a stale one, as in a vehicle, counts for nothing)
 int g_lookAheadLogs = 0;
 
@@ -1159,8 +1075,8 @@ void __cdecl LookVector(BYTE* human, float* out) {
         const float degrees = std::acos((std::max)(-1.0f, (std::min)(1.0f, along))) * kRadiansToDegrees;
         if (degrees >= 30.0f) {
             ++g_lookAheadLogs;
-            rfa::LogDetail("Look: %s standing still looks ahead, not %.0f degrees round to the camera's aim (Guerrilla: the camera's way only "
-                     "while combat ready)", PlaysSet(human, kMasonSet) ? "Mason" : "Darius", degrees);
+            rfa::LogDetail("Look: %s, not combat ready, looks ahead, not %.0f degrees round to the camera's aim (Guerrilla: the camera's way "
+                     "only while combat ready)", PlaysSet(human, kMasonSet) ? "Mason" : "Darius", degrees);
         }
     }
     out[0] = forward[0];
@@ -1170,8 +1086,8 @@ void __cdecl LookVector(BYTE* human, float* out) {
 
 void LookAheadStill() {
     g_lookVector = reinterpret_cast<LookVectorFn>(rfa::HookFunction(kLookVector, kLookVectorPrologue, reinterpret_cast<void*>(&LookVector)));
-    if (!g_lookVector) rfa::Log("Look: could not wrap the look direction; standing still, his torso and head still turn to the camera");
-    else rfa::LogDetail("Look: standing still, Mason and Darius look ahead (Guerrilla's: the camera's way only while combat ready)");
+    if (!g_lookVector) rfa::Log("Look: could not wrap the look direction; his torso and head still turn to the camera");
+    else rfa::LogDetail("Look: Mason and Darius look ahead unless combat ready or aiming (Guerrilla's: the camera's way only while combat ready)");
 }
 
 void KeepHammer(BYTE* player);  // (Mason's sledgehammer, below)
@@ -1180,7 +1096,38 @@ void AfterCarriedThrow(BYTE* player);  // (a carried thing thrown, below)
 void AfterCarriedPickup(BYTE* player); // (and picked up)
 void LogItemPreload();          // (room for the preloaded items, below)
 void LogNameRoom();             // (room in the tables' name pools, below)
+bool HammerInHands(BYTE* player);  // (Mason's sledgehammer, below)
 bool g_itemPreloadLogged = false;
+
+// Each time the facing rule changes its answer (at most every quarter second, 200 lines a run), which and why, with
+// where he moves against the camera's forward and whether he is combat ready (while the movement is being driven in;
+// to cut with the logging cleanup).
+const char* g_facingWhyLogged = nullptr;
+ULONGLONG g_nextFacingLog = 0;
+int g_facingLogs = 0;
+
+void LogFacing(BYTE* player, Facing facing, const char* why) {
+    if (why == g_facingWhyLogged || g_facingLogs >= 200) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_nextFacingLog) return;
+    g_nextFacingLog = now + 250;
+    g_facingWhyLogged = why;
+    ++g_facingLogs;
+    const float moveX = *kMoveInputX, moveZ = *kMoveInputY;
+    const float move = std::sqrt(moveX * moveX + moveZ * moveZ);
+    const float cameraX = kCameraForward[0], cameraZ = kCameraForward[2];
+    const float camera = std::sqrt(cameraX * cameraX + cameraZ * cameraZ);
+    float degrees = 0.0f;
+    if (move > 0.01f && camera > 0.01f) {
+        const float along = (moveX * cameraX + moveZ * cameraZ) / (move * camera);
+        degrees = std::acos((std::max)(-1.0f, (std::min)(1.0f, along))) * 57.2957795f;
+    }
+    rfa::Log("Facing: %s %s (%s); moving %s%.0f degrees from the camera's forward; combat ready %s",
+             PlaysSet(player, kMasonSet) ? "Mason" : "Darius",
+             facing == Facing::Walking ? "turns to where he goes" : facing == Facing::Still ? "keeps his heading"
+             : facing == Facing::Left ? "is left to the game (a dodge)" : "faces the camera's way",
+             why, move > 0.01f ? "" : "(not) ", degrees, movement::CombatReady() ? "yes" : "no");
+}
 
 void __cdecl HeadingStep(BYTE* human) {
     BYTE* player = LocalPlayer();
@@ -1201,11 +1148,20 @@ void __cdecl HeadingStep(BYTE* human) {
     KeepAmmoCapacity();
     KeepHammer(player);
     LogHolds(player);
+    movement::Step(player, HammerInHands(player));
     const char* why = nullptr;
     const Facing facing = PlayerFacing(player, &why);
-    WatchStillFacing(player, facing, why);
-    g_lookAhead = facing == Facing::Still ? player : nullptr;  // his look direction (LookVector, above)
+    LogFacing(player, facing, why);
+    movement::SetTurningFree(facing == Facing::Walking);
+    // his look direction (LookVector, above): his own way unless combat ready or aiming (the earlier movement: standing)
+    const bool lookAhead = movement::GuerrillaRules() ? (facing == Facing::Walking || facing == Facing::Still) && !movement::CombatReady()
+                                                      : facing == Facing::Still;
+    g_lookAhead = lookAhead ? player : nullptr;
     g_lookAheadAt = GetTickCount64();
+    if (facing == Facing::Left) {  // a dodge holds him: its own facing, the game's way
+        g_headingStep(player);
+        return;
+    }
     const bool walking = facing == Facing::Walking;
     const bool free = facing != Facing::Camera;  // walking free or standing still
     BYTE* entry = *reinterpret_cast<BYTE**>(player + kCharacterEntry);
@@ -1224,7 +1180,6 @@ void __cdecl HeadingStep(BYTE* human) {
         g_liftedEntry = entry;
     }
     g_headingStep(player);
-    g_headingAsked = *reinterpret_cast<const float*>(player + kHeadingOffset);
     // The heading step turns the player to the camera unless he sprints; walking free or standing
     // still, he doesn't either.
     if (free) *reinterpret_cast<float*>(player + kHeadingOffset) = 0.0f;
@@ -1232,13 +1187,13 @@ void __cdecl HeadingStep(BYTE* human) {
         const char* who = PlaysSet(player, kMasonSet) ? "Mason" : "Darius";
         if (!g_walkLogged || std::strcmp(g_walkLogged, who) != 0) {
             g_walkLogged = who;
-            rfa::LogDetail("Movement: %s turns to where he walks and runs (aiming or attacking, to the camera)", who);
+            rfa::LogDetail("Movement: %s turns to where he walks and runs, as Guerrilla's (aiming, to the camera)", who);
         }
     } else if (facing == Facing::Still) {
         const char* who = PlaysSet(player, kMasonSet) ? "Mason" : "Darius";
         if (!g_stillLogged || std::strcmp(g_stillLogged, who) != 0) {
             g_stillLogged = who;
-            rfa::LogDetail("Movement: %s standing still doesn't turn with the camera", who);
+            rfa::LogDetail("Movement: %s standing still doesn't turn with the camera (combat ready, he turns to it)", who);
         }
     }
 }
@@ -1268,6 +1223,13 @@ void ReadSprintWorlds() {
             current += static_cast<char>(c);
         }
     }
+}
+
+bool InGuerrillaWorldNow() {
+    const char* world = reinterpret_cast<const char*>(kWorld) + 0x29EA;
+    for (const std::string& name : g_sprintWorlds)
+        if (_stricmp(world, name.c_str()) == 0) return true;
+    return false;
 }
 
 void KeepSprint() {
@@ -1350,7 +1312,10 @@ const BYTE* RecordWeapon(const BYTE* record) {
     return weapon ? *reinterpret_cast<const BYTE* const*>(weapon + kWeaponInfo) : nullptr;
 }
 
-auto const DropRecord = reinterpret_cast<void(__cdecl*)(BYTE* human, BYTE* record)>(0x8A2DB0);
+// Whether one of Guerrilla's hammers is in his hands (a swing makes him combat ready for Guerrilla's 5 s, not a gun's 15).
+bool HammerInHands(BYTE* player) { return IsHammer(RecordWeapon(RecordInHands(player))); }
+
+auto const DropRecord =reinterpret_cast<void(__cdecl*)(BYTE* human, BYTE* record)>(0x8A2DB0);
 
 // Mason always carries his hammer (Guerrilla's start kit, character.xtbl rfg_PC: the sledgehammer in
 // slot 3): every two seconds on foot, the player playing Mason's set who has none of the three is given
@@ -1831,6 +1796,8 @@ bool gear::Velocity(BYTE* player, float* out) {
     out[2] = velocity.z;
     return true;
 }
+
+bool gear::InGuerrillaWorld() { return InGuerrillaWorldNow(); }
 
 bool gear::SetVelocity(BYTE* player, const float* velocity) {
     if (!player || !velocity || player[kHasController] != 1) return false;
@@ -2383,6 +2350,7 @@ void guerrilla_gear::Init() {
     ThrownCarried();
     RedMaterials();
     PlayerMovement();
+    movement::Init();
     LookAheadStill();
     HeldInPlace();
     MasonsHammer();
@@ -2392,7 +2360,6 @@ void guerrilla_gear::Init() {
     // Diagnoses that change nothing in the game, each wrapping game code the player's every step or sound
     // passes through: only with Log=1.
     if (rfa::DetailLog()) {
-        WatchStillTurns();
         LogHighDetailGuns();
         LogHeldSounds();
     }
@@ -2408,6 +2375,7 @@ void guerrilla_gear::Init() {
 
 void guerrilla_gear::Menu(const RFAMenu* menu) {
     if (g_upgradesRunning) upgrades::Menu(menu);
+    if (g_headingStep) movement::Menu(menu);
 }
 
 // ---- The placed explosives, for other mods (guerrilla_hud's minimap)

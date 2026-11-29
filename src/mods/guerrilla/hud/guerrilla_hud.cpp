@@ -39,7 +39,9 @@
 #include "gear/gear_api.h"
 #include "people/people_api.h"
 #include "save/save_api.h"
+#include "vehicles/vehicles_api.h"
 #include "world/world_api.h"
+#include "campaign/marker_looks.h"  // Guerrilla's ground marker look (the stations' markers)
 #include "rfa_game.h"
 #include "keys.h"
 #include "tool_tips.h"
@@ -526,10 +528,11 @@ bool MenusShown() {
 // (Re-Mars-tered's ui_initialize_fonts, 0x89B4D0) loads font_numbers, and names font_latin_numbers its
 // font_body and font_header_latin_numbers its font_header. So after Armageddon's start-up of its fonts, the same
 // here: font_numbers (Armageddon ships it, Guerrilla's file byte for byte, in interface.vpp_pc, and never loads
-// it) loaded into the same pool and named, and the two latin names given Armageddon's font_body and font_header
-// as they stand (0x110AB00, 0x110AAFC, per language). That makes 5 fonts of the 9 the game takes (0xA456FE) and
-// 7 names of its 7. The pool (1.125 MB, 0xA4744F) is checked for room first (a mempool: its size at +0x44, what
-// is used at +0x4C); without room the numbers stay in ug-debug and the log says so.
+// it) loaded into the same pool and named, and the two latin names given Guerrilla's own font_body and font_header
+// (below: "Guerrilla's own fonts"; Armageddon's, 0x110AB00 and 0x110AAFC per language, without them). That makes 7
+// fonts of the 9 the game takes (0xA456FE) and 9 names (the game's table takes 7; ours the rest). The pool (2 MB,
+// raised below) is checked for room first (a mempool: its size at +0x44, what is used at +0x4C); without room the
+// numbers stay in ug-debug and the log says so.
 using FontLoadFn = int(__cdecl*)(const char* name, void* pool, int);
 using FontNameFn = int(__cdecl*)(const char* name, int font);
 using FontLookupFn = int(__cdecl*)(const char* name);
@@ -549,6 +552,131 @@ FontStartFn g_fontStart;
 unsigned FontPoolSize() { return *reinterpret_cast<const unsigned*>(kInterfaceFontPool + 0x44); }
 unsigned FontPoolUsed() { return *reinterpret_cast<const unsigned*>(kInterfaceFontPool + 0x4C); }
 
+// ---- Guerrilla's own fonts, for its screens (2026-11-28, the user: "Every Guerrilla screen")
+//
+// Guerrilla's screens asked for font_body and font_header, and got Armageddon's fonts of those names (bigger, and
+// other letters: the builder only scaled the texts to Guerrilla's heights). Guerrilla's own font files (its
+// interface.vpp_pc: font_body and font_header, each a .vf3_pc naming its texture "<font>.peg" (.cvbm_pc / .gvbm_pc)
+// and a borderless one "<font>_nobdr.tga"; its font_numbers and font_hudsmall are Armageddon's byte for byte) are
+// brought by the builder under names of their own, rfg_font_body and rfg_font_header (GuerrillaFonts.cs: the files
+// and the names inside them; their textures rfg_fbody and rfg_fheader, as a texture's picture name may have at most
+// 23 characters: with rfg_font_header_nobdr.tga the header font loaded but drew nothing, 2026-11-28), and the rfg
+// screens' texts are pointed at those names (the documents by the builder,
+// Guerrilla's scripts by the shims); Armageddon's screens keep Armageddon's fonts. Here they're loaded into the same
+// pool after Armageddon's start-up of its fonts, and named; font_latin_numbers and font_header_latin_numbers are
+// given them, as Guerrilla's ui_initialize_fonts gives its own (RM 0x89B4D0). Without the files (the HUD part not
+// built) the rfg names are given Armageddon's fonts, so the texts still show.
+//
+// Two raises (the user's standing OK, named here):
+// - the game's font names: its table (0x2DD7E98: 8 places of a game string and a font; the count 0x2DD7E90) takes
+//   7 (0xD06540 refuses the 8th), and Armageddon's 3 and ours 3 left one. Only four functions touch it (add
+//   0xD06540, find 0xD065D0, a place's font 0xD065B0, clear 0xD064D0; and its static constructor 0xF5D840). Each is
+//   hooked: the game's own runs first, and a name it can't take goes in a table of ours, at places from 8 (the
+//   game's never reach 8), 16 more names;
+// - the interface's font pool: 1.125 MB (0xA4744F the block, 0xA4747D the pool made of it: push 120000h each), with
+//   Armageddon's fonts and font_numbers 754,416 bytes used (2026-11-28 log); Guerrilla's two take about 403 KB more
+//   (each its .vf3_pc and its borderless texture: font_numbers took its .vf3_pc and its _nobdr's 32 KB). Made 2 MB.
+constexpr int kGameFontPlaces = 8;
+constexpr int kOurFontNames = 16;
+struct FontNamed {
+    char name[64];
+    int font;
+};
+FontNamed g_ourFontNames[kOurFontNames];
+int g_ourFontNameCount = 0;
+using FontOfFn = int(__cdecl*)(int place);
+using FontClearFn = void(__cdecl*)();
+FontNameFn g_gameFontName;
+FontLookupFn g_gameFontLookup;
+FontOfFn g_gameFontOf;
+FontClearFn g_gameFontClear;
+
+int __cdecl FontNameMore(const char* name, int font) {
+    const int place = g_gameFontName(name, font);
+    if (place >= 0 || !name || g_ourFontNameCount >= kOurFontNames) return place;
+    FontNamed& named = g_ourFontNames[g_ourFontNameCount];
+    strncpy_s(named.name, name, _TRUNCATE);
+    named.font = font;
+    return kGameFontPlaces + g_ourFontNameCount++;
+}
+
+int __cdecl FontLookupMore(const char* name) {
+    const int place = g_gameFontLookup(name);
+    if (place >= 0 || !name) return place;
+    for (int i = 0; i < g_ourFontNameCount; ++i)
+        if (_stricmp(g_ourFontNames[i].name, name) == 0) return kGameFontPlaces + i;
+    return -1;
+}
+
+int __cdecl FontOfMore(int place) {
+    if (place >= kGameFontPlaces && place < kGameFontPlaces + g_ourFontNameCount) return g_ourFontNames[place - kGameFontPlaces].font;
+    return g_gameFontOf(place);
+}
+
+void __cdecl FontClearMore() {
+    g_gameFontClear();
+    g_ourFontNameCount = 0;
+}
+
+// Each of the four as the game's code begins (push ebp / mov ebp,esp, then: push ecx / cmp [ebp+8],0; sub esp,8;
+// mov eax,[ebp+8]; sub esp,8), checked before it's hooked.
+bool StartsAs(DWORD at, std::initializer_list<BYTE> code) {
+    const BYTE* game = reinterpret_cast<const BYTE*>(at);
+    for (BYTE b : code)
+        if (*game++ != b) return false;
+    return true;
+}
+
+bool HookFontNames() {
+    if (!StartsAs(0xD06540, {0x55, 0x8B, 0xEC, 0x51, 0x83, 0x7D, 0x08, 0x00}) || !StartsAs(0xD065D0, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08}) ||
+        !StartsAs(0xD065B0, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08}) || !StartsAs(0xD064D0, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08})) {
+        rfa::Log("Guerrilla's fonts: the game's font names' code isn't as expected; they stay at 7, and Guerrilla's screens keep Armageddon's fonts");
+        return false;
+    }
+    g_gameFontName = reinterpret_cast<FontNameFn>(rfa::HookFunction(0xD06540, 8, reinterpret_cast<void*>(&FontNameMore)));
+    g_gameFontLookup = reinterpret_cast<FontLookupFn>(rfa::HookFunction(0xD065D0, 6, reinterpret_cast<void*>(&FontLookupMore)));
+    g_gameFontOf = reinterpret_cast<FontOfFn>(rfa::HookFunction(0xD065B0, 6, reinterpret_cast<void*>(&FontOfMore)));
+    g_gameFontClear = reinterpret_cast<FontClearFn>(rfa::HookFunction(0xD064D0, 6, reinterpret_cast<void*>(&FontClearMore)));
+    if (!g_gameFontName || !g_gameFontLookup || !g_gameFontOf || !g_gameFontClear) {
+        rfa::Log("Guerrilla's fonts: could not hook all of the game's font names' code; Guerrilla's screens may keep Armageddon's fonts");
+        return false;
+    }
+    return true;
+}
+
+constexpr DWORD kFontPoolSizes[] = {0xA47450, 0xA4747E};  // push 120000h: the block, then the pool made of it
+constexpr DWORD kFontPoolGame = 0x120000;
+constexpr DWORD kFontPoolOurs = 0x200000;
+
+void EnlargeFontPool() {
+    for (DWORD at : kFontPoolSizes)
+        if (rfa::CodeValue(at) != kFontPoolGame) {
+            rfa::Log("Guerrilla's fonts: the game's code at 0x%08lX isn't as expected (0x%08lX); the font pool stays 1.125 MB, "
+                     "maybe too little for Guerrilla's fonts", at, rfa::CodeValue(at));
+            return;
+        }
+    for (DWORD at : kFontPoolSizes)
+        if (!rfa::PatchCode(reinterpret_cast<void*>(at), &kFontPoolOurs, sizeof(kFontPoolOurs))) {
+            rfa::Log("Guerrilla's fonts: could not change the game's code at 0x%08lX; the font pool stays 1.125 MB", at);
+            return;
+        }
+    rfa::LogDetail("Guerrilla's fonts: the interface's font pool made 2 MB (the game's 1.125 MB), for Guerrilla's own fonts");
+}
+
+// Guerrilla's own font loaded under our name (the builder's files), or -1; logged.
+int LoadOwnFont(const char* name) {
+    const int already = FontLookup(name);
+    if (already >= 0) return reinterpret_cast<FontOfFn>(0xD065B0)(already);
+    const unsigned before = FontPoolUsed();
+    const int font = FontLoad(name, kInterfaceFontPool, -1);
+    if (font < 0)
+        rfa::Log("Guerrilla's fonts: %s did not load (build the HUD part with GuerrillaBuilder.exe; the font pool %u of %u bytes "
+                 "used); Guerrilla's screens show it in Armageddon's", name, FontPoolUsed(), FontPoolSize());
+    else
+        rfa::Log("Guerrilla's fonts: %s loaded (font %d; the font pool %u to %u of %u bytes)", name, font, before, FontPoolUsed(), FontPoolSize());
+    return font;
+}
+
 void NameGuerrillaFonts() {
     if (FontLookup("font_numbers") < 0) {
         const unsigned before = FontPoolUsed();
@@ -566,10 +694,31 @@ void NameGuerrillaFonts() {
                          before, FontPoolUsed(), FontPoolSize());
         }
     }
-    if (FontLookup("font_latin_numbers") < 0 && FontName("font_latin_numbers", g_gameBodyFont) < 0)
-        rfa::Log("Guerrilla's fonts: the game's font names are full; font_latin_numbers not named");
-    if (FontLookup("font_header_latin_numbers") < 0 && FontName("font_header_latin_numbers", g_gameHeaderFont) < 0)
-        rfa::Log("Guerrilla's fonts: the game's font names are full; font_header_latin_numbers not named");
+    // Guerrilla's own font_body and font_header (see "Guerrilla's own fonts" above), or Armageddon's if they didn't load.
+    const int ownBody = LoadOwnFont("rfg_font_body");
+    const int ownHeader = LoadOwnFont("rfg_font_header");
+    const int body = ownBody >= 0 ? ownBody : g_gameBodyFont;
+    const int header = ownHeader >= 0 ? ownHeader : g_gameHeaderFont;
+    const struct { const char* name; int font; } names[] = {
+        {"rfg_font_body", body}, {"rfg_font_header", header}, {"font_latin_numbers", body}, {"font_header_latin_numbers", header}};
+    for (const auto& n : names)
+        if (FontLookup(n.name) < 0 && FontName(n.name, n.font) < 0) rfa::Log("Guerrilla's fonts: the font names are full; %s not named", n.name);
+    // Each font a Guerrilla screen uses, as the interface will find it: its name's place, the font, and what the loader
+    // kept of it (its letters' count and height, and the texture it bound, +0xB0: the 2026-11-28 run's header font drew
+    // nothing with its files loaded).
+    for (const char* name : {"font_body", "font_header", "font_numbers", "rfg_font_body", "rfg_font_header"}) {
+        const int place = FontLookup(name);
+        const int font = place >= 0 ? reinterpret_cast<FontOfFn>(0xD065B0)(place) : -1;
+        const BYTE* loaded = font >= 0 ? reinterpret_cast<const BYTE*(__cdecl*)(int)>(0xCBADA0)(font) : nullptr;
+        if (!loaded) {
+            rfa::Log("Guerrilla's fonts: %s: place %d, font %d, nothing loaded", name, place, font);
+            continue;
+        }
+        rfa::Log("Guerrilla's fonts: %s: place %d, font %d, %d letters from %d, height %u, %d kerning pairs, texture %d (%.63s)", name, place, font,
+                 *reinterpret_cast<const int*>(loaded + 0x08), *reinterpret_cast<const int*>(loaded + 0x0C),
+                 static_cast<unsigned>(*reinterpret_cast<const unsigned short*>(loaded + 0x16)), *reinterpret_cast<const int*>(loaded + 0x20),
+                 *reinterpret_cast<const int*>(loaded + 0xB0), reinterpret_cast<const char*>(loaded + 0x68));
+    }
 }
 
 void __cdecl FontStart() {
@@ -578,6 +727,7 @@ void __cdecl FontStart() {
 }
 
 void HookFonts() {
+    HookFontNames();
     g_fontStart = reinterpret_cast<FontStartFn>(rfa::HookFunction(kFontStart, kFontStartPrologue, reinterpret_cast<void*>(&FontStart)));
     if (!g_fontStart) {
         rfa::Log("Guerrilla's fonts: could not hook the game's start-up of its fonts; Guerrilla's numbers stay in the console's font");
@@ -745,6 +895,9 @@ bool ShopIsOpen();
 void CloseShop(const char* why);
 bool CabinetIsOpen();  // Guerrilla's weapon cabinet (below)
 void CloseCabinet(const char* why, bool giveAmmo);
+void LockerForget();   // Mason at a weapon locker (below)
+void ForgetStationMarkers();  // the stations' ground markers (below)
+void ForgetBuildingClocks();  // the minimap's damage labels (below)
 bool LiberationIsOpen();    // Guerrilla's district-liberated screen (below)
 bool ActivityScreenOpen();  // an activity's briefing or results screen (below)
 bool ActivityCompleteOpen();  // Guerrilla's activity-complete screen (below)
@@ -913,6 +1066,24 @@ bool Pressed(int key, bool& was) {
     return pressed;
 }
 
+// A key held for as long as it's held (the world map's pan and zoom, the minimap's zoom), counted only once it has been
+// seen up since `seen` was cleared: one already down then, or one Windows goes on reporting as down, does nothing until
+// it is let go. 2026-11-28, the user's run (only the wheel used): Page Down, one of the map's zoom-out keys, read as held
+// all through it (GetAsyncKeyState: the game reads its keyboard through DirectInput and raw input and presses nothing,
+// so something outside it held the key, or Windows kept a key-up from it) and dragged the zoom out. Each key ignored
+// that way is logged once (`what`: what it does).
+bool HeldAfterUp(int key, std::map<int, bool>& seen, const char* what) {
+    if (!key) return false;
+    const bool down = HeldDown(key);
+    auto known = seen.find(key);
+    if (known == seen.end()) {
+        known = seen.emplace(key, !down).first;
+        if (down) RFA_LOG_FIRST(20, "Keys: %s's key 0x%02X reads as held already; it counts once it has been let go", what, key);
+    }
+    if (!down) known->second = true;
+    return down && known->second;
+}
+
 // ---- Guerrilla's world map: what it shows, its keys, and the game paused while it's open
 //
 // Guerrilla's zoom (fullscreen_map_get_zoom_info, RM 0x841220) runs from 0.1 to 0.8 and is shown as
@@ -948,16 +1119,92 @@ struct FullMap {
     bool paused = false;                  // the map holds one of the game's pause counts
     ULONGLONG lastStep = 0;
     int lastWheel = 0;
-    bool escDown = false, centreDown = false;
+    bool escDown = false, centreDown = false, beaconDown = true, clickDown = true;
     ULONGLONG swallowPauseUntil = 0;
+    ULONGLONG nextZoomLog = 0;
+    std::map<int, bool> keysSeenUp;      // the pan and zoom keys (HeldAfterUp), cleared at each opening
     int hudSteps = 0, scriptSteps = 0;   // for the log: which of the two ran while the game was paused
 };
 FullMap g_full;
+void ToggleMapBeacon(double mapX, double mapY);  // the world map's beacon key (below, with the nav beacon)
+
+// Guerrilla's message on its world map (fsm_display_gps_warning, RM 0x841360: a caption and a text by their string
+// tags, kept 2000 ms; fsm_process_data_item_message 0x840E40 hands them to the map's FS_Message data item, whose
+// callback rfg_ui_fs_message shows them in the map's info box). Its one use: a beacon refused (HM_FSM_GPS_DEFAULT_...).
+// Our map's script asks for it each frame (rfg_map_message) and calls Guerrilla's callback when it comes or goes.
+struct MapMessage {
+    std::string caption, text;
+    ULONGLONG until = 0;
+};
+MapMessage g_mapMessage;
+constexpr ULONGLONG kMapMessageMs = 2000;
+
+void ShowMapMessage(const char* caption, const char* text) {
+    g_mapMessage.caption = caption;
+    g_mapMessage.text = text;
+    g_mapMessage.until = GetTickCount64() + kMapMessageMs;
+}
 
 double ZoomPercent() { return (g_full.zoom - kZoomMin) / (kZoomMax - kZoomMin); }
 // How many metres of the world the screen's height shows.
 double ViewMetres() { return kViewMostMetres * std::pow(kViewLeastMetres / kViewMostMetres, ZoomPercent()); }
 double ViewPixels() { return ViewMetres() / kZoneMetres * kZonePixels; }
+
+// The mouse on the world map. Armageddon hides Windows' cursor (ShowCursor(FALSE), its window procedure 0xCB1820) and
+// puts it back in the window's middle each frame only in play (0x4E4070: game state 2), so while the map is open (the
+// game paused) it moves freely, unseen: the map's script draws one where it is (rfg_map_cursor). Guerrilla showed
+// Windows' own (mouse_generic_update_visibility). Its place: the game window's (0x293A880) client pixels, in the
+// documents' 1280 x 720 (the interface fits them in the window, centred; the map's middle is the document's).
+auto& g_gameWindow = *reinterpret_cast<HWND*>(0x293A880);
+constexpr double kDocumentWidth = 1280, kDocumentHeight = 720;
+
+bool CursorInDocument(double& x, double& y) {
+    HWND window = g_gameWindow;
+    POINT at;
+    RECT client;
+    if (!window || !GetCursorPos(&at) || !ScreenToClient(window, &at) || !GetClientRect(window, &client)) return false;
+    const double width = client.right, height = client.bottom;
+    if (width <= 0 || height <= 0 || at.x < 0 || at.y < 0 || at.x >= width || at.y >= height) return false;
+    const double scale = (std::min)(width / kDocumentWidth, height / kDocumentHeight);
+    x = (at.x - (width - kDocumentWidth * scale) / 2) / scale;
+    y = (at.y - (height - kDocumentHeight * scale) / 2) / scale;
+    return true;
+}
+
+// The mouse freed while the map is open. Armageddon's choice each frame (0x4E4070, from 0x4E3FB0 and 0x4E434F): with
+// nothing wanting the cursor (the byte 0x135CE04) and the game state 2 (play, which the map's pause doesn't change), it
+// puts the mouse back in the window's middle each frame (0xCB0690(1)); with the byte set, it doesn't, and keeps the mouse
+// in the window (ClipCursor), as for its menus. The interface's frame (0x58B810, from 0x5227E4) clears the byte each
+// frame and sets it for a few of the game's own screens. So the choice is wrapped: while the map is open, the byte is
+// set first (2026-11-28: without it our cursor stayed in the middle and a click centred nothing).
+using MouseChoiceFn = void(__cdecl*)();
+MouseChoiceFn g_mouseChoice = nullptr;
+auto& g_cursorWanted = *reinterpret_cast<BYTE*>(0x135CE04);
+constexpr DWORD kMouseChoice = 0x4E4070;
+
+void __cdecl MouseChoice() {
+    if (g_mapOpen) g_cursorWanted = 1;
+    g_mouseChoice();
+}
+
+void HookMouseChoice() {
+    const BYTE* code = reinterpret_cast<const BYTE*>(kMouseChoice);
+    if (!(code[0] == 0x55 && code[1] == 0x8B && code[2] == 0xEC && code[3] == 0x83 && code[4] == 0xEC && code[5] == 0x1C)) {
+        rfa::Log("The world map: the game's mouse code at 0x%08lX isn't as expected; the map's cursor stays in the middle", kMouseChoice);
+        return;
+    }
+    g_mouseChoice = reinterpret_cast<MouseChoiceFn>(rfa::HookFunction(kMouseChoice, 6, reinterpret_cast<void*>(&MouseChoice)));
+    if (!g_mouseChoice) rfa::Log("The world map: could not hook the game's mouse code; the map's cursor stays in the middle");
+}
+
+// The world map picture's pixel under the cursor (the map shows ViewPixels of it across the document's height).
+bool MapCursor(double& mapX, double& mapY) {
+    double x = 0, y = 0;
+    if (!CursorInDocument(x, y)) return false;
+    mapX = g_full.centreX + (x - kDocumentWidth / 2) * ViewPixels() / kDocumentHeight;
+    mapY = g_full.centreY + (y - kDocumentHeight / 2) * ViewPixels() / kDocumentHeight;
+    return true;
+}
 
 void OpenMap() {
     if (g_mapOpen) return;
@@ -968,6 +1215,8 @@ void OpenMap() {
     g_full.zoom = kZoomMin;
     g_full.lastStep = 0;
     g_full.lastWheel = g_wheelTotal;
+    g_full.beaconDown = g_full.clickDown = true;  // a button held as the map opens isn't a press
+    g_full.keysSeenUp.clear();                    // nor a pan or zoom key (HeldAfterUp)
     g_full.escDown = HeldDown(VK_ESCAPE);
     g_full.centreDown = HeldDown(keys::Key(keys::MapCentre));
     if (!g_full.paused) {
@@ -985,6 +1234,7 @@ void CloseMap(const char* why) {
     }
     g_full.hudSteps = g_full.scriptSteps = 0;
     g_mapOpen = false;
+    g_mapMessage.until = 0;
     if (g_full.paused) {
         UnpauseGame(1, 1);
         g_full.paused = false;
@@ -1020,8 +1270,9 @@ void FollowMinimapZoom(double seconds) {
     if (g_mapOpen || OurScreenOpen() || MenusShown() || !GameFocused() || GamePausedNow()) return;
     const int in = keys::Key(keys::MinimapZoomIn), out = keys::Key(keys::MinimapZoomOut);
     const double before = g_minimapRadius;
-    if (in && HeldDown(in)) g_minimapRadius -= kMinimapZoomPerSecond * seconds;
-    if (out && HeldDown(out)) g_minimapRadius += kMinimapZoomPerSecond * seconds;
+    static std::map<int, bool> seenUp;  // a key Windows goes on reporting as held counts once let go (HeldAfterUp)
+    if (HeldAfterUp(in, seenUp, "the minimap's zoom in")) g_minimapRadius -= kMinimapZoomPerSecond * seconds;
+    if (HeldAfterUp(out, seenUp, "the minimap's zoom out")) g_minimapRadius += kMinimapZoomPerSecond * seconds;
     g_minimapRadius = (std::max)(kMinimapLeastRadius, (std::min)(kMinimapMostRadius, g_minimapRadius));
     if (g_minimapRadius != before && (g_minimapRadius == kMinimapLeastRadius || g_minimapRadius == kMinimapMostRadius))
         RFA_LOG_DETAIL_FIRST(20, "Minimap: zoomed %s to %.0f m", g_minimapRadius == kMinimapLeastRadius ? "in" : "out", g_minimapRadius);
@@ -1080,20 +1331,51 @@ void StepFullMap(bool fromScript) {
         return;
     }
     if (focused) {
-        const double right = (HeldDown(keys::Key(keys::Right)) || HeldDown(VK_RIGHT) ? 1.0 : 0.0) -
-                             (HeldDown(keys::Key(keys::Left)) || HeldDown(VK_LEFT) ? 1.0 : 0.0);
-        const double down = (HeldDown(keys::Key(keys::Down)) || HeldDown(VK_DOWN) ? 1.0 : 0.0) -
-                            (HeldDown(keys::Key(keys::Up)) || HeldDown(VK_UP) ? 1.0 : 0.0);
+        auto& seen = g_full.keysSeenUp;
+        auto held = [&seen](int key, const char* what) { return HeldAfterUp(key, seen, what); };
+        const double right = (held(keys::Key(keys::Right), "the world map's pan") || held(VK_RIGHT, "the world map's pan") ? 1.0 : 0.0) -
+                             (held(keys::Key(keys::Left), "the world map's pan") || held(VK_LEFT, "the world map's pan") ? 1.0 : 0.0);
+        const double down = (held(keys::Key(keys::Down), "the world map's pan") || held(VK_DOWN, "the world map's pan") ? 1.0 : 0.0) -
+                            (held(keys::Key(keys::Up), "the world map's pan") || held(VK_UP, "the world map's pan") ? 1.0 : 0.0);
         const double pan = kPanScreensPerSecond * ViewPixels() * seconds;
         g_full.centreX += right * pan;
         g_full.centreY += down * pan;
-        const double zoomIn = (HeldDown(VK_PRIOR) || HeldDown(keys::Key(keys::MapZoomIn)) || HeldDown(VK_ADD) || HeldDown(VK_OEM_PLUS) ? 1.0 : 0.0) -
-                              (HeldDown(VK_NEXT) || HeldDown(keys::Key(keys::MapZoomOut)) || HeldDown(VK_SUBTRACT) || HeldDown(VK_OEM_MINUS) ? 1.0 : 0.0);
+        const char* const zoomIn_ = "the world map's zoom in";
+        const char* const zoomOut_ = "the world map's zoom out";
+        const bool in[4] = {held(VK_PRIOR, zoomIn_), held(keys::Key(keys::MapZoomIn), zoomIn_), held(VK_ADD, zoomIn_), held(VK_OEM_PLUS, zoomIn_)};
+        const bool out[4] = {held(VK_NEXT, zoomOut_), held(keys::Key(keys::MapZoomOut), zoomOut_), held(VK_SUBTRACT, zoomOut_),
+                             held(VK_OEM_MINUS, zoomOut_)};
+        const double zoomIn = (in[0] || in[1] || in[2] || in[3] ? 1.0 : 0.0) - (out[0] || out[1] || out[2] || out[3] ? 1.0 : 0.0);
+        const double zoomBefore = g_full.zoom;
         g_full.zoom += zoomIn * kZoomPerSecond * seconds + notches * kZoomPerNotch;
+        // (2026-11-28, the user: "cant zoom in on the map its constently pushing the zoom back out"; nothing else
+        // writes the zoom: what moved it, at most four times a second, to find what does. The keys held: Page Up / Down,
+        // [GuerrillaKeys] MapZoomIn / MapZoomOut, the keypad's + / -, + / -.)
+        if (g_full.zoom != zoomBefore && now >= g_full.nextZoomLog) {
+            g_full.nextZoomLog = now + 250;
+            RFA_LOG_FIRST(80, "World map: zoom %.0f%% -> %.0f%%: the wheel %+d notches (its total %d), in held %d%d%d%d, out held %d%d%d%d",
+                          100.0 * (zoomBefore - kZoomMin) / (kZoomMax - kZoomMin), 100.0 * (g_full.zoom - kZoomMin) / (kZoomMax - kZoomMin),
+                          notches, g_wheelTotal, in[0], in[1], in[2], in[3], out[0], out[1], out[2], out[3]);
+        }
         if (Pressed(keys::Key(keys::MapCentre), g_full.centreDown)) {
             g_full.centreX = g_view.mapX;
             g_full.centreY = g_view.mapY;
         }
+        // Guerrilla's mouse on its world map: its left and right buttons (mouse_just_released(0) and (2): its buttons
+        // are 0 left, 1 middle, 2 right, Control_pc_mouse_image_indicies RM 0x12D1BCC) both centre the map on the spot
+        // clicked (fsm_determine_map_posn 0x850F40: mouse_get_location made the map's middle), and the right one then
+        // puts or takes the beacon at the new middle (fsm_determine_player_marker 0x87ECD0), so on the spot clicked.
+        // Here only the left one centres (the user, 2026-11-28: "when I am right clicking its also jumping to where I
+        // click when it should not happen"); the right one puts the beacon on the same spot, the map left where it is.
+        const bool click = Pressed(VK_LBUTTON, g_full.clickDown);
+        const bool beacon = Pressed(VK_RBUTTON, g_full.beaconDown);
+        double cursorX = g_full.centreX, cursorY = g_full.centreY;
+        const bool onMap = (click || beacon) && MapCursor(cursorX, cursorY);
+        if (click && onMap) {
+            g_full.centreX = cursorX;
+            g_full.centreY = cursorY;
+        }
+        if (beacon) ToggleMapBeacon(onMap ? cursorX : g_full.centreX, onMap ? cursorY : g_full.centreY);
     }
     g_full.zoom = g_full.zoom < kZoomMin ? kZoomMin : g_full.zoom > kZoomMax ? kZoomMax : g_full.zoom;
     g_full.centreX = g_full.centreX < 0 ? 0 : g_full.centreX > kMapPixels ? kMapPixels : g_full.centreX;
@@ -1528,6 +1810,9 @@ void __cdecl LoadStart() {
     CloseMap("a level load");  // and the game unpaused
     CloseShop("a level load");
     CloseCabinet("a level load", false);
+    LockerForget();  // Mason's locker clips: the controls given back, nothing else touched (his object goes)
+    ForgetStationMarkers();  // the stations' ground markers went with the old level
+    ForgetBuildingClocks();  // the minimap's damage labels: the old level's handles
     CloseHandbook("a level load", false);
     g_pauseMenuBlockLeft = 0;
     HoldPauseMenu(false);  // before the level's start sets the game's count to 0
@@ -1706,6 +1991,11 @@ bool GearReady() {
 struct Station {
     bool shop = false;  // an upgrade shop, else a weapon cabinet
     float x = 0, y = 0, z = 0;
+    bool hasStand = false;                           // a cabinet: where Mason stands to open it, and which way he faces
+    float standX = 0, standY = 0, standZ = 0, faceX = 0, faceZ = 1;
+    bool hasMarker = false;                          // its ground marker's place (a cabinet's stand, a shop's node)
+    float markerX = 0, markerY = 0, markerZ = 0;
+    int markerEffect = -1;                           // the marker playing (an effect's handle), -1 none, -2 can't be
 };
 std::vector<Station> g_stations;
 std::map<std::string, std::string> g_shopTexts;  // the upgrade screen's words: title, price, credits, select, back, locked, use
@@ -1734,7 +2024,8 @@ Shop g_shop;
 constexpr int kShopRows = 4;  // Guerrilla's screen has four rows (MAX_BUTTONS)
 constexpr ULONGLONG kShopStatusMs = 3000;
 
-// safehouses.txt (made by GuerrillaBuilder.exe): "shop|x|y|z", "cabinet|x|y|z", "text|what|text".
+// safehouses.txt (made by GuerrillaBuilder.exe): "shop|x|y|z", "cabinet|x|y|z|stand x|y|z|facing x|z" (the stand
+// from 2026-11-28; an older file's cabinet has none), "text|what|text".
 void ReadSafehouses() {
     FILE* file = nullptr;
     if (_wfopen_s(&file, (rfa::RootDir() + L"\\mods\\guerrilla_hud\\safehouses.txt").c_str(), L"r") != 0 || !file) {
@@ -1757,6 +2048,22 @@ void ReadSafehouses() {
             station.x = static_cast<float>(atof(fields[1].c_str()));
             station.y = static_cast<float>(atof(fields[2].c_str()));
             station.z = static_cast<float>(atof(fields[3].c_str()));
+            if (!station.shop && fields.size() >= 9) {
+                station.hasStand = true;
+                station.standX = static_cast<float>(atof(fields[4].c_str()));
+                station.standY = static_cast<float>(atof(fields[5].c_str()));
+                station.standZ = static_cast<float>(atof(fields[6].c_str()));
+                station.faceX = static_cast<float>(atof(fields[7].c_str()));
+                station.faceZ = static_cast<float>(atof(fields[8].c_str()));
+                station.hasMarker = true;
+                station.markerX = station.standX, station.markerY = station.standY, station.markerZ = station.standZ;
+            }
+            if (station.shop && fields.size() >= 7) {
+                station.hasMarker = true;
+                station.markerX = static_cast<float>(atof(fields[4].c_str()));
+                station.markerY = static_cast<float>(atof(fields[5].c_str()));
+                station.markerZ = static_cast<float>(atof(fields[6].c_str()));
+            }
             g_stations.push_back(station);
         }
     }
@@ -1852,11 +2159,284 @@ void OpenCabinet(bool crate);  // Guerrilla's weapon cabinet (below)
 void StepCabinet();
 void FollowCabinet();
 
+// ---- Mason at a weapon locker: Guerrilla's opening and closing (2026-11-28, the user: "there is a animation that
+// plays first then the menu for it shows up")
+//
+// Guerrilla's locker is an object_action_node of type "Player Open Weapon Cabinet" (action_node_types.xtbl: allow_player,
+// hide_player_weapon, weapon_cabinet; snap_to_target Parent; one anim_state, "stand", 1 to 2 s; entry_anim "ambient
+// open locker", exit_anim "ambient close locker"; object_interaction_info: offset -0.91 0 0 and heading 90 from the
+// parent, the locker). player::do_frame_action_node (RM 0xAC1DF0) puts the player on the node, his weapon hidden, and
+// plays its entry action (object_action_node::play_action); once he has completed the node (human::completed_action_node
+// 0xA07400: the node's timer, from min_time to max_time, has run out) and isn't doing its action any more, a weapon
+// cabinet node shows the cabinet (hud_ui_weapon_cabinet_show(false), 0xAC25AA). The clips are the player set's
+// (player.xtbl): "ambient open locker" plyr_ambnt_opn_cbnt, "ambient close locker" plyr_ambnt_clse_cbnt.
+// Here: Mason set on the stand the builder worked out (safehouses.txt; Armageddon's teleport 0x854720, as
+// sf_char_teleport), facing the locker, his weapon put away and the controls off (as guerrilla_people's player action:
+// the same game functions), "ambient open locker" played; the cabinet opens once the clip has ended and 1 to 2 s have
+// passed since he began; when it closes "ambient close locker" plays, then all is given back. Without a stand (an older
+// safehouses.txt) or the clip (Mason's set built without it), the cabinet opens at once, as before.
+struct LockerV3 { float x, y, z; };
+struct LockerM3 { LockerV3 r, u, f; };
+struct LockerAction { int index, alias; };
+auto const LockerTeleport = reinterpret_cast<void(__cdecl*)(BYTE* human, const LockerV3* place, const LockerM3* orientation, bool flag)>(0x854720);
+auto const LockerFindAction = reinterpret_cast<int(__cdecl*)(const char* name)>(0x97EB90);
+auto const LockerStateOverride = reinterpret_cast<void(__cdecl*)(BYTE* human, int state)>(0x86D0F0);
+auto const LockerPlayAction = reinterpret_cast<int(__fastcall*)(BYTE* animation, void*, int action, int alias, float speed, int flags, float time)>(0x969500);
+auto const LockerActionPlaying = reinterpret_cast<bool(__fastcall*)(BYTE* animation, void*, LockerAction action)>(0x9694A0);
+auto const LockerHideWeapon = reinterpret_cast<void(__fastcall*)(BYTE* player, void*)>(0x8B5980);
+auto const LockerUnhideWeapon = reinterpret_cast<void(__fastcall*)(BYTE* player, void*)>(0x8B5A60);
+// The player's input off and on as Armageddon's own script function sf_control_enable_player_input (0x955FD0) does it:
+// both of its switches (0x4E1CF0: 0x11BE7D4, which the player's input 0x4DBBD0 skips most of itself on; 0x4E1D10:
+// 0x11BE7D5), and on switching off the player's own hold (0x8BFFE0: his flag +0x1830 bit 0x80 and a 1000 ms timer at
+// +0x27A4). Guerrilla held the player still for the node's clips and the cabinet (2026-11-28: with only the first
+// switch, Mason could walk away during his clips).
+auto const LockerInputSwitchA = reinterpret_cast<void(__cdecl*)(bool on)>(0x4E1CF0);
+auto const LockerInputSwitchB = reinterpret_cast<void(__cdecl*)(bool on)>(0x4E1D10);
+auto const LockerHoldPlayer = reinterpret_cast<void(__cdecl*)(BYTE* player)>(0x8BFFE0);
+auto const LockerLocalPlayer = reinterpret_cast<BYTE*(__cdecl*)()>(0x8B92D0);
+
+void LockerControlsOn(bool on) {
+    LockerInputSwitchA(on);
+    LockerInputSwitchB(on);
+    if (!on)
+        if (BYTE* player = LockerLocalPlayer()) LockerHoldPlayer(player);
+}
+constexpr DWORD kLockerHumanAnimation = 0x760;  // the human's animation (as guerrilla_people's kHumanAnimation)
+constexpr int kLockerStandState = 1, kLockerNoAlias = -1, kLockerPlayFlags = 0x40;
+constexpr ULONGLONG kLockerClipMostMs = 6000;  // a clip that never seems to end is given up on
+
+struct Locker {
+    int phase = 0;          // 0 none, 1 opening (the cabinet opens after), 2 the cabinet open, 3 closing
+    int action = -1;        // the clip playing
+    ULONGLONG since = 0;    // the phase began
+    ULONGLONG openAfter = 0;  // phase 1: the node's time, 1 to 2 s
+};
+Locker g_locker;
+
+BYTE* PlayerAnimation(BYTE* player) { return player ? *reinterpret_cast<BYTE**>(player + kLockerHumanAnimation) : nullptr; }
+
+// The player's clip by its action's name, his weapon away and the controls off; false (nothing changed) without it.
+bool LockerPlay(BYTE* player, const char* name, bool takeControls) {
+    BYTE* animation = PlayerAnimation(player);
+    const int action = LockerFindAction(name);
+    if (!animation || action < 0) {
+        RFA_LOG_FIRST(4, "Weapon cabinet: the game has no action \"%s\"; the cabinet opens at once", name);
+        return false;
+    }
+    if (takeControls) {
+        LockerHideWeapon(player, nullptr);
+        LockerControlsOn(false);
+        LockerStateOverride(player, kLockerStandState);
+    }
+    if (LockerPlayAction(animation, nullptr, action, kLockerNoAlias, 1.0f, kLockerPlayFlags, -1.0f) == -1) {
+        RFA_LOG_FIRST(4, "Weapon cabinet: Mason's animations have no \"%s\" (his set built without it); the cabinet opens at once", name);
+        if (takeControls) {
+            LockerStateOverride(player, -1);
+            LockerUnhideWeapon(player, nullptr);
+            LockerControlsOn(true);
+        }
+        return false;
+    }
+    g_locker.action = action;
+    g_locker.since = GetTickCount64();
+    return true;
+}
+
+bool LockerClipDone(BYTE* player) {
+    BYTE* animation = PlayerAnimation(player);
+    return !animation || !LockerActionPlaying(animation, nullptr, {g_locker.action, kLockerNoAlias}) ||
+           GetTickCount64() - g_locker.since > kLockerClipMostMs;
+}
+
+// All given back: his state, his weapon, the controls.
+void LockerEnd() {
+    if (g_locker.phase == 0) return;
+    if (BYTE* player = g_player) {
+        LockerStateOverride(player, -1);
+        LockerUnhideWeapon(player, nullptr);
+    }
+    LockerControlsOn(true);
+    g_locker = Locker();
+}
+
+// A level load while Mason is at a locker: the controls given back; his object is going, so nothing of it is touched.
+void LockerForget() {
+    if (g_locker.phase != 0) LockerControlsOn(true);
+    g_locker = Locker();
+}
+
+// The use key at a locker: Mason set on its stand, facing it, and the opening played. False if that can't be: the
+// cabinet then opens at once.
+bool StartLocker(const Station& station) {
+    BYTE* player = g_player;
+    if (!station.hasStand || !player || g_locker.phase != 0) return false;
+    const float length = sqrtf(station.faceX * station.faceX + station.faceZ * station.faceZ);
+    if (length < 0.01f) return false;
+    const LockerV3 f = {station.faceX / length, 0, station.faceZ / length}, u = {0, 1, 0};
+    const LockerM3 facing = {{f.z, 0, -f.x}, u, f};  // right = up x forward
+    const LockerV3 stand = {station.standX, station.standY, station.standZ};
+    LockerTeleport(player, &stand, &facing, true);
+    if (!LockerPlay(player, "ambient open locker", true)) return false;
+    g_locker.phase = 1;
+    g_locker.openAfter = 1000 + static_cast<ULONGLONG>(GetTickCount64() % 1001);  // the node's 1 to 2 s
+    rfa::LogDetail("Weapon cabinet: Mason opens the locker");
+    return true;
+}
+
+// Each HUD update in our world: the opening's end opens the cabinet, the cabinet's closing plays the closing, its end
+// gives all back. True while Mason is busy at the locker (the use key and the rest wait).
+bool StepLocker() {
+    BYTE* player = g_player;
+    if (g_locker.phase == 0) return false;
+    if (!player) {
+        LockerEnd();
+        return false;
+    }
+    switch (g_locker.phase) {
+    case 1:
+        if (LockerClipDone(player) && GetTickCount64() - g_locker.since >= g_locker.openAfter) {
+            OpenCabinet(false);
+            g_locker.phase = 2;  // even if it stayed shut (nothing in it yet): then it closes at once, below
+        }
+        return true;
+    case 2:
+        if (CabinetIsOpen()) return false;
+        if (LockerPlay(player, "ambient close locker", false)) g_locker.phase = 3;
+        else LockerEnd();
+        return g_locker.phase != 0;
+    case 3:
+        if (LockerClipDone(player)) {
+            LockerEnd();
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// Guerrilla's object_safehouse::update_safehouse_name_display (RM 0xA1C230): on entering a safehouse, its name as a
+// minor message for 5 s (hud_message_add_minor: the striped message, as FULL AMMO; the name its own display string,
+// "EOS SAFEHOUSE"); on leaving, that message taken away. Here: inside one by guerrilla_vehicles' safehouse areas
+// (GuerrillaVehicles_PlayerInSafehouse, Guerrilla's safehouse_contains_player), its name the nearest safehouse map
+// icon's caption (map_icons.txt). Not yet: the message taken away early on leaving (it goes after its 5 s).
+void FollowSafehouseName() {
+    static bool inside = false;
+    const bool now = GuerrillaVehicles_PlayerInSafehouse();
+    if (now && !inside && g_player) {
+        const float* at = reinterpret_cast<const float*>(g_player + 0x04);
+        const MapIcon* nearest = nullptr;
+        float best = 0.0f;
+        for (const MapIcon& icon : g_mapIcons) {
+            if (icon.kind != "icon" || icon.rule != "safehouse") continue;
+            const float dx = icon.worldX - at[0], dz = icon.worldZ - at[2], d = dx * dx + dz * dz;
+            if (!nearest || d < best) {
+                nearest = &icon;
+                best = d;
+            }
+        }
+        if (nearest) {
+            ShowMessage(nearest->caption, false, 5.0f);
+            RFA_LOG_DETAIL_FIRST(20, "Safehouses: entered %s", nearest->caption.c_str());
+        }
+    }
+    inside = now;
+}
+
+// ---- The stations' ground markers (2026-11-28, the user's Re-Mars-tered shot: streaks and a chevron at the locker)
+//
+// Guerrilla marks its safehouses' stations on the ground: a weapon locker's action node (object_action_node::
+// start_hotspot_effect, RM 0xA8D3C0, for a node type with ground_marker_highlight) at the spot the player is put on
+// (its anim_state's object_interaction_info offset, in the parent's frame), an upgrade node (object_upgrade_node::
+// start_effect 0xA1E060) at the node itself; both through objective_highlight_ground_marker_add(node, radius 1, place,
+// ...), the effect gp_marker_target_a drawn by its render callback with a transform scaled to the radius x 0.65 and
+// faded by distance (0xB2DD00), while the node is streamed in (and its safehouse enabled). Here as the Transporter's
+// ring is played (guerrilla_campaign's delivery.cpp): the world build's rfg_gp_marker_target_a at the marker's place
+// (safehouses.txt), 0.02 m up, unscaled and looping, while the player is within the zones' streaming reach, with
+// Guerrilla's look each frame (below). Not yet: hidden when the safehouse is disabled (the campaign's).
+auto const MarkerEffectNumber = reinterpret_cast<int(__cdecl*)(const char* name)>(0x4EF370);
+using MarkerEffectsPlayFn = int(__cdecl*)(int effect, const float* where, const float* turn, bool looping, DWORD host, int hostTag, DWORD source,
+                                          bool onCamera, DWORD unused1, DWORD unused2);
+auto const MarkerEffectsPlay = reinterpret_cast<MarkerEffectsPlayFn>(0x4EB460);
+auto const MarkerEffectObject = reinterpret_cast<BYTE*(__fastcall*)(void* world, void* unused, int handle)>(0x4D4360);
+auto const MarkerStopEffect = reinterpret_cast<void(__fastcall*)(BYTE* effect, void* unused, int style)>(0x4F7AA0);
+const char* const kMarkerEffect = "rfg_gp_marker_target_a";
+// Its look as Guerrilla's render callback gives it each frame (0xB2DD00): the campaign's GroundMarkerLook
+// (campaign/marker_looks.h, through guerrilla_world's GuerrillaWorld_SetEffectLook; the effect played with an unscaled
+// turn): its mesh at the radius x 0.65, its alpha by the camera's distance (0.3 within 0.5 m to 0.75 from 8 m), the
+// district's tint.
+constexpr float kMarkerRadius = 1.0f;  // objective_highlight_ground_marker_add(node, 1.0, ...)
+constexpr float kMarkerUp = 0.02f;
+constexpr float kMarkerShowSquared = 150.0f * 150.0f, kMarkerHideSquared = 180.0f * 180.0f;
+constexpr DWORD kMarkerNone = 0xFFFFFFFF;
+void* const kMarkerWorld = reinterpret_cast<void*>(0x1870630);  // the game's world (as delivery.cpp's kWorld)
+
+void StopStationMarker(Station& station) {
+    if (station.markerEffect >= 0)
+        if (BYTE* effect = MarkerEffectObject(kMarkerWorld, nullptr, station.markerEffect)) MarkerStopEffect(effect, nullptr, 1);
+    station.markerEffect = -1;
+}
+
+// A level's start: the markers' effects went with the old level (their handles stale, not stopped).
+void ForgetStationMarkers() {
+    for (Station& station : g_stations) station.markerEffect = -1;
+}
+
+// Each HUD update in our world: the playing markers' alpha by the distance (Guerrilla's each frame); twice a second each
+// station's marker played within reach, stopped past it.
+void FollowStationMarkers() {
+    static ULONGLONG nextLook = 0;
+    static bool notBuiltSaid = false;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_player) return;
+    const float* at = reinterpret_cast<const float*>(g_player + 0x04);
+    for (const Station& station : g_stations)
+        if (station.markerEffect >= 0) {
+            const float place[3] = {station.markerX, station.markerY + kMarkerUp, station.markerZ};
+            campaign::markers::GroundMarkerLook(station.markerEffect, place, kMarkerRadius);
+        }
+    if (now < nextLook) return;
+    nextLook = now + 500;
+    // Not while a station is in use (Mason at a locker, its cabinet, a shop): the player stands on the marker then, and
+    // our effect drew over the screens (2026-11-28).
+    const bool inUse = g_locker.phase != 0 || CabinetIsOpen() || ShopIsOpen();
+    int number = -2;  // looked up once a look, only if needed
+    for (Station& station : g_stations) {
+        if (inUse) {
+            StopStationMarker(station);
+            continue;
+        }
+        if (!station.hasMarker || station.markerEffect == -2) continue;
+        const float dx = station.markerX - at[0], dz = station.markerZ - at[2], d = dx * dx + dz * dz;
+        if (station.markerEffect >= 0 && d > kMarkerHideSquared) {
+            StopStationMarker(station);
+        } else if (station.markerEffect < 0 && d < kMarkerShowSquared) {
+            if (number == -2) number = MarkerEffectNumber(kMarkerEffect);
+            if (number < 0) {
+                if (!notBuiltSaid) {
+                    notBuiltSaid = true;
+                    rfa::Log("Safehouses: the effect %s isn't built (editor\\GuerrillaBuilder.exe build world makes it); no stations' ground markers", kMarkerEffect);
+                }
+                return;
+            }
+            const float turn[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // unscaled: the size is the look's (kMarkerRadius, above)
+            const float where[3] = {station.markerX, station.markerY + kMarkerUp, station.markerZ};
+            station.markerEffect = MarkerEffectsPlay(number, where, turn, true, kMarkerNone, -1, kMarkerNone, false, 0, 0);
+            if (station.markerEffect < 0) station.markerEffect = -2;  // not tried again this level
+            else campaign::markers::GroundMarkerLook(station.markerEffect, where, kMarkerRadius);
+            RFA_LOG_DETAIL_FIRST(20, "Safehouses: a %s's ground marker %s at (%.1f, %.1f, %.1f)", station.shop ? "shop" : "locker",
+                                 station.markerEffect >= 0 ? "shown" : "couldn't be played", where[0], where[1], where[2]);
+        }
+    }
+}
+
 // Each HUD update in our world: the station the player is at (on foot), and the use key there: an upgrade shop
 // opens Guerrilla's upgrade screen, a weapon locker its weapon cabinet.
 void FollowSafehouses() {
     radio::InterfaceFrame();  // the alert's changes and the player's death: their sounds (radio.cpp, step 12d)
+    FollowSafehouseName();
+    FollowStationMarkers();
     FollowCabinet();
+    if (StepLocker()) return;  // Mason opening or closing a locker
     if (g_shop.open) {
         StepShop();
         return;
@@ -1880,8 +2460,9 @@ void FollowSafehouses() {
     if (g_shop.nearStation >= 0 && g_stations[g_shop.nearStation].shop) tool_tips::Add("upgrades", 100);
     const bool use = ButtonHeld(UseAction(g_localPlayer), g_localPlayer);
     if (use && !g_shop.useDown && g_shop.nearStation >= 0 && !g_mapOpen && !MenusShown() && GameFocused()) {
-        if (!g_stations[g_shop.nearStation].shop) OpenCabinet(false);
-        else if (GearReady()) OpenShop();
+        if (!g_stations[g_shop.nearStation].shop) {
+            if (!StartLocker(g_stations[g_shop.nearStation])) OpenCabinet(false);
+        } else if (GearReady()) OpenShop();
     }
     g_shop.useDown = use;
 }
@@ -1970,9 +2551,10 @@ void HookUsableItems() {
 // The game is paused while it's open (as the shop), and only its screen is drawn. Here the list is kept in
 // mods\guerrilla_hud\cabinet_weapons.txt, one for every save (as the upgrades bought are), and the weapons carried
 // are looked at every second (pickups, purchases). Armageddon's inventory: the record in a slot (0x7A8290), the
-// game's own delete of a record (0x85C6A0, as its swap 0x8BEB00 calls it) and add into a slot (0x85B260). Not here
-// yet: Mason's walk to the crate and its opening animation (the crate's lid, Weap_RM), the cabinet's sounds, the
-// singularity bomb's warning, the morale system (the district's morale at the start is used).
+// game's own delete of a record (0x85C6A0, as its swap 0x8BEB00 calls it) and add into a slot (0x85B260). At a locker
+// Mason opens and closes it first (see "Mason at a weapon locker"). Not here yet: Mason's walk to the crate and its
+// opening animation (the crate's lid, Weap_RM), the singularity bomb's warning, the morale system (the district's
+// morale at the start is used).
 struct CabinetWeapon {          // cabinet.txt's "weapon" lines (Guerrilla's weapons.xtbl)
     std::string guerrilla;      // Guerrilla's name
     std::string ours;           // the built weapon's (player_weapons.txt: rfg_<name> or <name>), "" if not built
@@ -2213,6 +2795,7 @@ void CabinetAdd(int weapon, bool unlocked) {
         if (item.weapon == weapon) {
             if (unlocked && !item.unlocked) {
                 item.unlocked = true;
+                g_cabinet.scroll = g_cabinet.shine = 0;  // no slide, no shine: only a move slides the list
                 ++g_cabinet.version;
                 SaveCabinetList();
                 rfa::LogDetail("Weapon cabinet: %s bought", g_cabinetWeapons[weapon].guerrilla.c_str());
@@ -2220,6 +2803,7 @@ void CabinetAdd(int weapon, bool unlocked) {
             return;
         }
     g_cabinet.list.push_back({weapon, unlocked});
+    g_cabinet.scroll = g_cabinet.shine = 0;
     ++g_cabinet.version;
     SaveCabinetList();
     rfa::LogDetail("Weapon cabinet: %s added (%s)", g_cabinetWeapons[weapon].guerrilla.c_str(), unlocked ? "found" : "on sale, not bought");
@@ -2455,6 +3039,9 @@ void CabinetPutInSlot(int slot) {
     }
     const void* chosenItem = *reinterpret_cast<const void* const*>(entry + kEntryInventoryItem);
     const BYTE* given = GiveIntoSlot(player, chosenItem, 0, slot, false, false, false);
+    // Only the slot's plate shines; the list stays where it is (the last move's slide isn't played again: 2026-11-28,
+    // the user: "assigning a weapon to a slot the wheel seems to move every time").
+    g_cabinet.scroll = 0;
     g_cabinet.shine = slot + 1;
     ++g_cabinet.version;
     rfa::LogDetail("Weapon cabinet: %s into slot %d%s%s", chosen.guerrilla.c_str(), slot + 1, from >= 0 ? " (swapped with the slot's)" : "",
@@ -3804,21 +4391,46 @@ void FollowActivitiesDone() {
         if (!icon.rule.empty() && icon.rule != "safehouse" && icon.rule != "mission") icon.done = GuerrillaCampaign_ActivityDoneAt(icon.worldX, icon.worldZ) != 0;
 }
 
-// The important EDF buildings in Guerrilla's 250 m box, gathered once a second.
+// The important EDF buildings in Guerrilla's 250 m box. Guerrilla collects its buildings once a second
+// (collect_structures) but reads their health every frame for its damage labels (set_up_important_bldgs 0x877750 ->
+// add_important_bldg 0x8744C0: a label's clock starts again whenever the health moves, render_structures_post 0x86FF50
+// shows it for 3 s and fades it over the 4th). So they are gathered every 250 ms (a new hit is labelled within a
+// quarter second), and every 100 ms while a label shows (its number follows the damage).
 struct MinimapBuilding {
     double mapX = 0, mapY = 0;
     int importance = 0;       // 2 medium, 3 high
-    int health = 100;         // per cent
+    int health = 99;          // per cent, as Guerrilla's label shows it: cut down to a whole number, 1 to 99
     int msSinceDamaged = -1;  // at the gathering (-1 never)
 };
 std::vector<MinimapBuilding> g_minimapBuildings;
 ULONGLONG g_buildingsGatheredAt = 0;
+bool g_buildingLabelShown = false;  // a building of the last gathering was damaged under 4 s before it
 constexpr float kBuildingsHalfBox = 125.0f;  // Guerrilla's 250 m box
+constexpr int kLabelMs = 4000;               // Guerrilla's label: 3 s shown, 1 s fading
+
+// Each important building's health as Guerrilla's cartographer reads it every frame (render_structures, RM 0x87D436:
+// the mover's own damage over its game_destroyed_pct), and the label's clock: started again whenever the health moves
+// by more than 0.001 (add_important_bldg 0x8744C0; a building first seen starts with no label). The damage is the
+// mover's damage_pct (Armageddon's rfg_mover +0x13C, as guerrilla_campaign's alert reads it). guerrilla_world's damaged
+// events come only for movers the game gave callbacks, which the EDF's buildings in our world mostly haven't
+// (2026-11-28: no box ever shown); its figure is used only for a mover that isn't loaded.
+struct BuildingClock {
+    double health;
+    ULONGLONG changedAt;  // 0: not since first seen
+};
+std::map<DWORD, BuildingClock> g_buildingClocks;  // by the mover's handle; forgotten at a level's start
+auto const BuildingObject = reinterpret_cast<BYTE*(__fastcall*)(void* world, void* unused, DWORD handle)>(0x6CB9E0);
+constexpr DWORD kMoverDamage = 0x13C;
+constexpr double kHealthMoved = 0.001;
+
+void ForgetBuildingClocks() { g_buildingClocks.clear(); }
 
 void GatherBuildings() {
     const ULONGLONG now = GetTickCount64();
-    if (!guerrilla_world::Running() || (g_buildingsGatheredAt != 0 && now - g_buildingsGatheredAt < 1000)) return;
+    const ULONGLONG every = g_buildingLabelShown ? 100 : 250;
+    if (!guerrilla_world::Running() || (g_buildingsGatheredAt != 0 && now - g_buildingsGatheredAt < every)) return;
     g_buildingsGatheredAt = now;
+    g_buildingLabelShown = false;
     g_minimapBuildings.clear();
     BYTE* player = g_player;
     if (!player) return;
@@ -3833,9 +4445,30 @@ void GatherBuildings() {
         MinimapBuilding m;
         MapPixels(b.position[0], b.position[2], m.mapX, m.mapY);
         m.importance = b.importance;
-        const double broken = b.destroyedAt > 0 ? (std::min)(1.0, static_cast<double>(b.damage) / b.destroyedAt) : 0.0;
-        m.health = static_cast<int>(100.0 * (1.0 - broken) + 0.5);
-        m.msSinceDamaged = b.msSinceDamaged;
+        // Its health, 1 - min(1, damage / game_destroyed_pct) (0x87D436), as the label prints it (0x8701B8): the per
+        // cent held to 1 to 99, then cut down to a whole number. The damage read from the mover itself (see
+        // BuildingClock).
+        // Units: Guerrilla's game_destroyed_pct is a percentage (the table's value, kept as it is: 35, 37.5, 65, ...; its
+        // rfg_mover::serialize reads it into +0x108 unchanged), and so is the damage it's divided by; Armageddon's
+        // damage_pct is a share (0 to 1), so it's made a percentage (2026-11-28: a share over 55 left 99% to the end).
+        // A building with none listed (-1) counts as destroyed at 100% (ours: Guerrilla's would divide by -1 and stay 99).
+        const BYTE* mover = BuildingObject(kMarkerWorld, nullptr, b.handle);
+        const double damagePercent = 100.0 * (mover ? *reinterpret_cast<const float*>(mover + kMoverDamage) : b.damage);
+        const double destroyedAt = b.destroyedAt > 0 ? b.destroyedAt : 100.0;
+        const double broken = (std::min)(1.0, damagePercent / destroyedAt);
+        const double health = 1.0 - broken;
+        m.health = static_cast<int>((std::max)(1.0, (std::min)(99.0, 100.0 * health)));
+        auto clock = g_buildingClocks.find(b.handle);
+        if (clock == g_buildingClocks.end()) {
+            g_buildingClocks[b.handle] = {health, 0};
+        } else if (std::fabs(health - clock->second.health) > kHealthMoved) {
+            if (clock->second.changedAt == 0)
+                RFA_LOG_DETAIL_FIRST(20, "Damage labels: building %08lX hit, %d%% left (importance %d)", b.handle, m.health, b.importance);
+            clock->second = {health, now};
+        }
+        const ULONGLONG changedAt = g_buildingClocks[b.handle].changedAt;
+        m.msSinceDamaged = changedAt ? static_cast<int>(now - changedAt) : -1;
+        if (m.msSinceDamaged >= 0 && m.msSinceDamaged < kLabelMs) g_buildingLabelShown = true;
         g_minimapBuildings.push_back(m);
     }
 }
@@ -3860,8 +4493,9 @@ int __cdecl LuaMapIconDone(lua_State* L) {
     return 1;
 }
 
-// rfg_map_buildings() -> count, and rfg_map_building(i) -> map_x, map_y, importance (2 medium, 3 high), health (%),
-//   ms since it was last damaged (-1 never): the important EDF buildings around the player (guerrilla_world's).
+// rfg_map_buildings() -> count, and rfg_map_building(i) -> map_x, map_y, importance (2 medium, 3 high), health (% as
+//   Guerrilla's damage label prints it: 1 to 99), ms since it was last damaged (-1 never): the important EDF buildings
+//   around the player (guerrilla_world's).
 int __cdecl LuaMapBuildings(lua_State* L) {
     using namespace rfa::game;
     GatherBuildings();
@@ -4120,6 +4754,37 @@ void FollowBeacon(double seconds) {
         GuerrillaHud_RemovePlayerMarker();
     }
     if (gps::Tick(seconds)) UpdateGps();
+}
+
+// Guerrilla's beacon key on its world map (fsm_determine_player_marker RM 0x87ECD0, on the right mouse button's
+// release, mouse_just_released(2)): a beacon there is taken away (remove_player_marker, its sound); else one is put at
+// the crosshair (add_player_marker(place, not attached)), unless that spot is in a border zone
+// (world::is_zone_border_zone) or the fog of war hides it (fog_of_war_is_posn_obscured), when the map shows its message
+// (fsm_display_gps_warning(HM_FSM_GPS_DEFAULT_CAPTION, HM_FSM_GPS_DEFAULT_DESC), 2 s) and plays its menus' "invalid"
+// sound (ui_menu_play_sound(MENU_SOUND_INVALID_INPUT): Ga_cue_ids' ui_sound_invalid, game_audio.xtbl's UI_Sounds
+// Invalid, SYS_MENU_SELECT_NEGATIVE). Here the spot is the one clicked (the map's middle in Guerrilla: see
+// StepFullMap); a border zone is one whose world zone says so (world +0x2724, the zone's +0xDC), which our world
+// hasn't: a spot past the map's own edge stands for it. Guerrilla's placing on a highlighted mission start (while a
+// mission is active) waits for the missions.
+void ToggleMapBeacon(double mapX, double mapY) {
+    if (!guerrilla_hud::Running()) return;
+    if (g_beacon.shown) {
+        GuerrillaHud_RemovePlayerMarker();
+        gps::Clear();
+        g_gpsMinimap.clear();
+        RFA_LOG_DETAIL_FIRST(20, "Nav beacon: taken away on the world map");
+        return;
+    }
+    const double x = (mapX / kZonePixels + kFirstZone - 8.0) * kZoneMetres;
+    const double z = (8.0 - kFirstZone - mapY / kZonePixels) * kZoneMetres;
+    if (mapX <= 0 || mapY <= 0 || mapX >= kMapPixels || mapY >= kMapPixels || fog_of_war::IsObscured(static_cast<float>(x), static_cast<float>(z))) {
+        RFA_LOG_DETAIL_FIRST(20, "Nav beacon: not put at (%.0f, %.0f): the fog of war hides it, or it's past the map's edge", x, z);
+        ShowMapMessage("HM_FSM_GPS_DEFAULT_CAPTION", "HM_FSM_GPS_DEFAULT_DESC");
+        GuerrillaVoices_Interface("SYS_MENU_SELECT_NEGATIVE");
+        return;
+    }
+    const float y = g_player ? reinterpret_cast<const float*>(g_player + 0x04)[1] : 0.0f;
+    GuerrillaHud_AddPlayerMarker(static_cast<float>(x), y, static_cast<float>(z), 0);  // its route: at the GPS's next 2 s
 }
 
 // rfg_map_beacon() -> shown, map_x, map_y, size (1 give or take kBeaconBob: render_player_marker's bobbing scale; its
@@ -5390,6 +6055,16 @@ int __cdecl LuaMapIconShown(lua_State* L) {
     return 1;
 }
 
+// rfg_map_message() -> shown, caption, text: Guerrilla's map message (ShowMapMessage), its caption and text Guerrilla's
+//   string tags, for Guerrilla's rfg_ui_fs_message (FS_Message's visible, title, description).
+int __cdecl LuaMapMessage(lua_State* L) {
+    using namespace rfa::game;
+    lua_pushboolean(L, g_mapOpen && GetTickCount64() < g_mapMessage.until);
+    lua_pushstring(L, g_mapMessage.caption.c_str());
+    lua_pushstring(L, g_mapMessage.text.c_str());
+    return 3;
+}
+
 // rfg_map_close(): closes the world map (its script's own close).
 int __cdecl LuaMapClose(lua_State*) {
     CloseMap("its script");
@@ -5413,6 +6088,53 @@ int __cdecl LuaMapFull(lua_State* L) {
     lua_pushnumber(L, ZoomPercent());
     lua_pushstring(L, district != g_districts.end() ? district->second.c_str() : "");
     return 6;
+}
+
+// rfg_map_district_meters(name) -> found, control, control_pct, morale_pct: a district's EDF control and morale for the
+//   world map's meters (Guerrilla's FS_DistrictItem: control as gfm_get_edf_control_display_value shows it, control's
+//   percent of its most, morale's percent), by the name the map shows (rfg_map_full's district: Guerrilla's own name or
+//   the HUD's for it); found false without the campaign or for a name that isn't a district.
+int __cdecl LuaMapDistrictMeters(lua_State* L) {
+    using namespace rfa::game;
+    const char* wanted = lua_type(L, 1) == 4 ? lua_tolstring(L, 1, nullptr) : nullptr;
+    GuerrillaCampaignDistrict info = {};
+    bool found = false;
+    for (int i = 0; wanted && *wanted && guerrilla_campaign::Running() && i < 32 && GuerrillaCampaign_District(i, &info); ++i) {
+        if (!info.name) continue;
+        std::string shown = info.name;
+        if (const auto own = g_districtShownNames.find(shown); own != g_districtShownNames.end()) shown = own->second;
+        if (_stricmp(info.name, wanted) == 0 || _stricmp(shown.c_str(), wanted) == 0) {
+            found = true;
+            break;
+        }
+    }
+    lua_pushboolean(L, found);
+    lua_pushnumber(L, found ? ControlShown(info.control) : 0);
+    lua_pushnumber(L, found && info.controlMax > 0 ? 100.0 * info.control / info.controlMax : 0);
+    lua_pushnumber(L, found && info.moraleMax > 0 ? 100.0 * info.morale / info.moraleMax : 0);
+    return 4;
+}
+
+// rfg_armor_level() -> 0, 1 or 2: the player's body armour, Guerrilla's armor_level (the upgrade player_armor's level
+//   bought, guerrilla_gear's), which sizes Guerrilla's health bar (rfg_ui_hud_health's health_change); 1 (the whole bar)
+//   without guerrilla_gear.
+int __cdecl LuaArmorLevel(lua_State* L) {
+    using namespace rfa::game;
+    const int level = guerrilla_gear::Running() ? GuerrillaGear_UpgradeLevel("player_armor") : 1;
+    lua_pushnumber(L, level < 0 ? 0 : level > 2 ? 2 : level);
+    return 1;
+}
+
+// rfg_map_cursor() -> shown, x, y: the mouse in the world map's document (1280 x 720 units), shown while the map is open
+//   and the mouse is over the game's window (see CursorInDocument).
+int __cdecl LuaMapCursor(lua_State* L) {
+    using namespace rfa::game;
+    double x = 0, y = 0;
+    const bool shown = g_mapOpen && GameFocused() && CursorInDocument(x, y);
+    lua_pushboolean(L, shown);
+    lua_pushnumber(L, x);
+    lua_pushnumber(L, y);
+    return 3;
 }
 
 // rfg_map_full_tiles() -> count; rfg_map_full_tile(i) -> column, row
@@ -5888,6 +6610,10 @@ void guerrilla_hud::RegisterLua(rfa::game::lua_State* L) {
     rfa::game::lua_register(L, "rfg_map_icon", LuaMapIcon);
     rfa::game::lua_register(L, "rfg_map_icon_shown", LuaMapIconShown);
     rfa::game::lua_register(L, "rfg_map_full", LuaMapFull);
+    rfa::game::lua_register(L, "rfg_map_district_meters", LuaMapDistrictMeters);
+    rfa::game::lua_register(L, "rfg_map_cursor", LuaMapCursor);
+    rfa::game::lua_register(L, "rfg_map_message", LuaMapMessage);
+    rfa::game::lua_register(L, "rfg_armor_level", LuaArmorLevel);
     rfa::game::lua_register(L, "rfg_map_full_tiles", LuaMapFullTiles);
     rfa::game::lua_register(L, "rfg_map_full_tile", LuaMapFullTile);
     rfa::game::lua_register(L, "rfg_station_prompt", LuaStationPrompt);
@@ -6031,6 +6757,7 @@ void guerrilla_hud::Init() {
     }
     RaiseDocumentLimits();  // The builder adds the HUD's documents to the interface project whatever the settings
     RaiseVintHeap();
+    EnlargeFontPool();  // Guerrilla's own fonts (see "Guerrilla's own fonts"), loaded whatever the settings
     g_worlds = SplitList(rfa::IniString(L"GuerrillaHud", L"Worlds", L"rfg"));
     for (const std::string& name : SplitList(rfa::IniString(L"GuerrillaHud", L"Documents", L"rfg_ui_hud_health")))
         g_documents.push_back({name});
@@ -6124,6 +6851,7 @@ void guerrilla_hud::Init() {
     if (!g_loadStart) rfa::Log("Could not hook the start of level loads; a reload may crash when the HUD unloads a map picture after it");
     HookUsableItems();
     HookFonts();
+    HookMouseChoice();  // the world map's cursor free while it's open
     gps::Start();
     std::string documents, worlds;
     for (const Document& doc : g_documents) documents += (documents.empty() ? "" : ", ") + doc.name;

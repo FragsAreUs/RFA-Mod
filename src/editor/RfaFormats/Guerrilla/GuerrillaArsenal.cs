@@ -633,13 +633,13 @@ public static class GuerrillaArsenal
             yield return $"Deleted {listFile}";
         }
         foreach (string name in new[] { Table, InteractionTable, SpawnGroupTable, GuerrillaTurrets.Table, GuerrillaTurrets.ItemList,
-                                        GuerrillaVehicleLights.Table, GuerrillaWalkerTrees.FileList, GuerrillaWalkerTrees.TreeFile })
+                                        GuerrillaVehicleLights.Table, GuerrillaWalkerTrees.TreeFile })
         {
             string table = Path.Combine(modFolder, name);
             if (File.Exists(table)) { File.Delete(table); yield return $"Deleted {table}"; }
         }
-        string treeList = Path.Combine(overrides, GuerrillaWalkerTrees.ListOverride);
-        if (File.Exists(treeList)) { File.Delete(treeList); yield return $"Deleted {treeList}"; }
+        // The tree list is shared with Mason's tree (the weapons' build): only the walkers' entry goes.
+        yield return "Walkers: " + GuerrillaWalkerTrees.ListTreeFile(null, modFolder, overrides, GuerrillaWalkerTrees.TreeFile, false);
         foreach (string file in OverrideLayout.Delete(overrides, GuerrillaWalkerTrees.TreeFile)) yield return $"Deleted {file}";
     }
 

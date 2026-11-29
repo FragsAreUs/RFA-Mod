@@ -48,7 +48,7 @@ public static partial class GuerrillaHud
         new("rfg_ui_hud_weapon_sel", [], GuerrillaScript: true, WeaponPictures: HudWeaponPictures.Icons, GuerrillaTextSizes: true),
         // The minimap; its radar sweep's line (ui_minimap_scan_line, a whole texture in the document's own interface-maps,
         // which Guerrilla's cartographer drew itself: render_scan_line RM 0x863A60).
-        new("rfg_ui_hud", ["ui_hud_base_square", "ui_map_icon_player", "ui_minimap_scan_line", "ui_map_icon_circ_fill_outline"]),
+        new("rfg_ui_hud", ["ui_hud_base_square", "ui_map_icon_player", "ui_minimap_scan_line", "ui_map_icon_circ_fill_outline", "ui_map_base_square"]),
         new("rfg_ui_fullscreen", ["ui_hud_base_square", "ui_map_icon_player", WorldMap, .. HintKeys], GuerrillaScript: true, BridgedItems: true,
             ExtraTextures: ["interface-pc"], GuerrillaTextSizes: true),
         // Guerrilla's messages: its message lines, its use prompt (a hand, a ladder, a vehicle, a mission's start, the
@@ -119,7 +119,7 @@ public static partial class GuerrillaHud
     /// Guerrilla's PC key pictures the world map's hints show (its sheet ui_bms_pc_buttons, in misc.vpp_pc's
     /// interface-pc; the number isn't a key code: W A S D, the mouse wheel, Esc and X, read off the sheet).
     /// </summary>
-    static string[] HintKeys => ["key_06", "key_48", "key_49", "key_50", "key_133", "key_124", "key_75"];  // a property: Documents, above, reads it
+    static string[] HintKeys => ["key_06", "key_48", "key_49", "key_50", "key_133", "key_124", "key_75", "key_65"];  // a property: Documents, above, reads it (key_65: the right mouse button, the beacon's)
 
     /// <summary>
     /// Guerrilla's picture of its whole world (terr01_l0.vpp_pc &gt; terr01_map.str2_pc), 1024 × 1024:
@@ -167,10 +167,12 @@ public static partial class GuerrillaHud
     /// (but Guerrilla's letters half as wide again as Armageddon's narrow ones: the height is what's matched);
     /// font_numbers the same in both. font_latin_numbers and font_header_latin_numbers are names, not files: Guerrilla
     /// gives them its font_body and font_header (its ui_initialize_fonts), and guerrilla_hud gives them Armageddon's,
-    /// so they're measured as those.
+    /// so they're measured as those. Since 2026-11-28 the documents' texts are in Guerrilla's own fonts
+    /// (<see cref="GuerrillaFonts"/>), drawn at Guerrilla's sizes as they are: null for those.
     /// </summary>
     static float? FontScale(Packfile guerrillaInterface, Packfile gameInterface, string font)
     {
+        if (GuerrillaFonts.IsGuerrillas(font)) return null;
         static int? Height(Packfile archive, string font) =>
             archive.Find(font + ".vf3_pc") is { } entry && archive.Read(entry) is { Length: >= 0x18 } data &&
             BitConverter.ToUInt32(data, 0) == 0x544E4656 /* VFNT */ ? BitConverter.ToUInt16(data, 0x16) : null;
@@ -242,6 +244,19 @@ public static partial class GuerrillaHud
             string script = Path.Combine(scriptsFolder, name + ".lua");
             if (!File.Exists(script)) throw new FileNotFoundException($"our script for {name} is missing", script);
             var document = VintDocument.Read(Read(guerrillaInterface, name + ".vint_doc"));
+
+            // Its texts in Guerrilla's own fonts, under the names we bring them by (GuerrillaFonts): font_body and
+            // font_header are Armageddon's own fonts here.
+            int fontsRenamed = 0;
+            foreach (VintElement element in document.Elements().Where(e => e.Type.Equals("text", StringComparison.OrdinalIgnoreCase)))
+                foreach (VintProperty font in element.Properties.Where(p => p.NameHash == FontHash && p.ValueType == VintDocument.StringValue))
+                {
+                    string own = GuerrillaFonts.OwnName(document.Text(font.AsReference));
+                    if (own.Equals(document.Text(font.AsReference), StringComparison.Ordinal)) continue;
+                    document.Point(font.AsReference, own);
+                    fontsRenamed++;
+                }
+            if (fontsRenamed > 0) report.Add($"{name}: {fontsRenamed} texts' fonts made Guerrilla's own ({GuerrillaFonts.Prefix}...)");
 
             // Its texts at Guerrilla's sizes (HudDocument.GuerrillaTextSizes): each text_scale times its font's
             // FontScale, and the shims told which elements, for the text_scale Guerrilla's script sets.
@@ -552,6 +567,8 @@ public static partial class GuerrillaHud
         report.AddRange(GuerrillaToolTips.Build(guerrillaCache, scriptsFolder));
         // The texts of the HUD messages the campaign raises.
         report.AddRange(GuerrillaHudMessages.Build(guerrillaCache, scriptsFolder));
+        // Guerrilla's own fonts, which the documents' texts were pointed at (GuerrillaFonts).
+        report.Add(GuerrillaFonts.Build(guerrillaInterface, overridesFolder));
 
         string listsOut = Path.Combine(cacheOut, "interface.vpp_pc");
         Write(Path.Combine(listsOut, "vint_doc_containers.asm_pc"), containers.ToBytes());

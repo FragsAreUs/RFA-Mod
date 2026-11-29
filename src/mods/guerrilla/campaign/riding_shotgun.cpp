@@ -59,6 +59,7 @@
 #include "vehicles/vehicles_api.h"
 #include "campaign_api.h"
 #include "liberation.h"
+#include "marker_looks.h"
 #include "messages.h"
 #include "roadblocks.h"
 #include "save.h"
@@ -132,7 +133,16 @@ auto const EffectObject = reinterpret_cast<BYTE*(__fastcall*)(void* world, void*
 auto const StopEffect = reinterpret_cast<void(__fastcall*)(BYTE* effect, void* unused, int style)>(0x4F7AA0);
 const char* const kFlareEffect = "rfg_gp_marker_target_a";
 constexpr float kFlareUp = 0.02f;
-constexpr int kFlareAgainMs = 5000;  // ours: a flare whose effect went (its zone streamed out) played again after this
+constexpr int kFlareAgainMs = 5000;  // ours: a flare tried again (its effect gone or never made) no sooner than this
+// Ours: a flare only at a node this near the player. Guerrilla's flares go on its nodes, which are objects only while
+// their zone is streamed in; a looping effect is an object of the zone at its place (world::create looks the zone up,
+// 0x6DDB30, and takes a slot of it, 0x6D44E0), so one at a node in a zone that isn't loaded can't be made ("Ran out of
+// slots for object type (object_effect), zone (...)"). 400 m is inside the 3 x 3 zones (500 m) round the player.
+constexpr float kFlareReach = 400.0f;
+// Ours: a looping flare doesn't end by itself, so one gone while its node stayed within reach is made again at most this
+// many times until the node leaves reach (the world lookup 0x4D4360 -> 0x6CB9E0 gives none for an object being
+// destroyed, +0x55 bit 7, so a flare the game is taking away isn't made again every frame).
+constexpr int kFlareMostLost = 2;
 // The map icon (MAP_ELEMENT_RIDING_SHOTGUN 16, ui_map_icon_shotgun; the HUD adds the world build's rfg_): white, grey
 // once the node is completed (Completed_map_item_color, the courier's grey).
 const char* const kShotgunPicture = "ui_map_icon_shotgun";
@@ -221,6 +231,7 @@ struct RideNode {
     bool completed = false;
     int flare = -1;        // its flare effect (flare_effect_handle; -1 none)
     int flareTriedAt = 0;  // when it was last played
+    int flareLost = 0;     // its flares gone on their own (not stopped by us) since it came within reach
 };
 
 // The story (riding_shotgun_story.xtbl): a chapter's sections of lines.
@@ -429,8 +440,17 @@ bool CanSpawn(const RideNode& n) { return CanBuild(n) && !n.completed && !Libera
 
 void StartFlare(RideNode& n) {
     const int now = GameTime();
-    if (n.flare >= 0 && EffectObject(kWorld, nullptr, n.flare)) return;
-    if (n.flare >= 0 && now - n.flareTriedAt < kFlareAgainMs) return;
+    if (n.flare >= 0) {
+        if (EffectObject(kWorld, nullptr, n.flare)) return;
+        n.flare = -1;  // gone on its own
+        if (++n.flareLost > kFlareMostLost) {
+            RFA_LOG_FIRST(4, "Riding shotgun: the start flare at node %08X went %d times; not made again until you leave and come back", n.node->handle, n.flareLost);
+            return;
+        }
+    }
+    if (n.flareLost > kFlareMostLost) return;
+    if (n.flareTriedAt != 0 && now - n.flareTriedAt < kFlareAgainMs) return;  // made or not, one try every 5 s at most
+    n.flareTriedAt = now;
     const int number = EffectNumber(kFlareEffect);
     if (number < 0) {
         RFA_LOG_FIRST(2, "Riding shotgun: the effect %s isn't built (editor\\GuerrillaBuilder.exe build world makes it); no start flares", kFlareEffect);
@@ -439,7 +459,8 @@ void StartFlare(RideNode& n) {
     const float turn[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     const Vector at{n.node->pos.x, n.node->pos.y + kFlareUp, n.node->pos.z};
     n.flare = EffectsPlay(number, &at.x, turn, true, kNone, -1, kNone, false, 0, 0);
-    n.flareTriedAt = now;
+    markers::TintedMarkerLook(n.flare, markers::kGreen);  // the activity marker's colour (marker_looks.h)
+    if (n.flare < 0) RFA_LOG_FIRST(4, "Riding shotgun: the start flare at node %08X couldn't be made (tried again in 5 s)", n.node->handle);
 }
 void StopFlare(RideNode& n) {
     if (n.flare >= 0)
@@ -732,13 +753,19 @@ protected:
     // WAIT (activity_do_frame_inactive 0x7A9960, player_is_near_riding_shotgun_node 0xA5C2E0).
     void FrameInactive(float) override {
         useHere_ = false;
-        // activity_do_frame_inactive: while it can be started, a flare at each node that can spawn; else none.
+        // activity_do_frame_inactive: while it can be started, a flare at each node that can spawn (here: within reach,
+        // see kFlareReach); else none.
         const bool can = CanBeStarted();
-        for (RideNode& n : g_nodes) {
-            if (can && CanSpawn(n)) StartFlare(n);
-            else StopFlare(n);
-        }
         void* player = Player();
+        for (RideNode& n : g_nodes) {
+            const bool inReach = player && Distance2(n.node->pos, PositionOf(player)) < kFlareReach * kFlareReach;
+            if (can && inReach && CanSpawn(n)) {
+                StartFlare(n);
+            } else {
+                StopFlare(n);
+                if (!inReach) n.flareLost = 0;
+            }
+        }
         if (!player || !can) {
             useDown_ = true;
             return;
@@ -1143,7 +1170,7 @@ private:
         if (scriptsLoaded_ || !row_) return;
         const std::string file = "terr01_" + row_->name + ".scriptx";
         if (!script::LoadFile(file.c_str())) {
-            rfa::LogDetail("Riding shotgun %s: no script %s (build the world again with GuerrillaBuilder.exe)", Name(), file.c_str());
+            RFA_LOG_FIRST(4, "Riding shotgun %s: its script %s %s", Name(), file.c_str(), script::WhyNotRead());
             return;
         }
         scriptsLoaded_ = true;

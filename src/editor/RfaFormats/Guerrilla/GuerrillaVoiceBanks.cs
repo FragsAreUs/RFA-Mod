@@ -197,7 +197,7 @@ public static class GuerrillaVoiceBanks
                 // The line hangs from its distances' mixer, which places it in 3D and fades it (one curve on the
                 // game's distance for all the lines of those distances, not one each: see WwiseBankWriter.Mixer). A
                 // radio line hangs from the 2D mixer: the radio is heard where the player is, at its own volume.
-                uint attenuation = radio ? 0 : banks.Attenuation(bank, variations[0].DistanceIndex);
+                uint attenuation = radio ? 0 : banks.StreamedAttenuation(bank, variations[0].DistanceIndex);  // Re-Mars-tered's double fade (streamed voices)
                 if (!mixers.TryGetValue(attenuation, out var mixer))
                     mixers[attenuation] = mixer = (bank.ObjectId("mixer:" + attenuation.ToString("X8")), []);
                 var own = new WwiseBankWriter.Settings

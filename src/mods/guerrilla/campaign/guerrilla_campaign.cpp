@@ -149,7 +149,10 @@ void __cdecl ScriptFrame() {
         roadblocks::Frame();
         marauder_raids::Frame();
         liberation::Update(seconds);
-        if (g_activities) activities::Update(seconds);
+        if (g_activities) {
+            activities::RaidScriptsFrame();
+            activities::Update(seconds);
+        }
     }
     g_scriptFrame();
 }
@@ -242,6 +245,7 @@ void guerrilla_campaign::Init() {
     if (g_activities) activities::Init();
     if (rfa::IniInt(L"GuerrillaCampaign", L"Scripts", 0) != 0) {
         script::Install(words::All(), words::Count());
+        script::SetWorldTest(&InOurWorld);  // Guerrilla's words only in Worlds= (Armageddon's missions keep theirs)
         handles::AddAll();
         if (script::HookScriptReader()) rfa::LogDetail("Guerrilla's script words go in before the first script");
         else rfa::Log("Could not hook the game's script reader; Guerrilla's scripts won't find the words they need");

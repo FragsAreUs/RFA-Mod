@@ -64,6 +64,7 @@ const BaseData* FindBaseData(const std::string& name);
 void Init();
 void Enter();
 void Update(float seconds);
+void RaidScriptsFrame();  // raids.cpp: the raid scripts, read once the level is in and the game's files are free
 
 // For the script words.
 bool AnyRunning();                               // activity_is_active: a modal activity is current or starting

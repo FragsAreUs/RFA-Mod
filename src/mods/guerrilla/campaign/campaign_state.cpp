@@ -56,6 +56,15 @@ int GuerrillaCampaign_ProgressionLevel(int team) {
 
 // For guerrilla_gear: whether the district of that name (Guerrilla's, as upgrades.xtbl's District_Liberated names
 // it: "Parker", "Dust", ...) is liberated: 1 yes, 0 not yet, -1 no such district.
+int GuerrillaCampaign_DistrictEffectTint(const float* position, float* rgb) {
+    using namespace campaign;
+    if (!position || !rgb) return 0;
+    const liberation::District* district = liberation::GetDistrict(liberation::DistrictAt(Vector{position[0], position[1], position[2]}));
+    if (!district) return 0;
+    for (int i = 0; i < 3; ++i) rgb[i] = district->vfxTint[i];
+    return 1;
+}
+
 int GuerrillaCampaign_DistrictLiberated(const char* name) {
     using namespace campaign;
     if (!guerrilla_campaign::Running()) return -1;

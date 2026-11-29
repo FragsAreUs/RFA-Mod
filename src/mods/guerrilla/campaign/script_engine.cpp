@@ -63,6 +63,10 @@
 #include <utility>
 #include <vector>
 
+namespace campaign {
+bool Playing();  // campaign.h: one of our worlds is being played, the player in it
+}
+
 namespace campaign::script {
 namespace {
 
@@ -159,6 +163,26 @@ std::deque<EventDefinition> g_events;
 std::deque<FunctionDefinition> g_functions;
 std::deque<ArgList> g_argLists;
 
+// Ours: each of Armageddon's definitions the mod takes over, with Armageddon's and Guerrilla's callback, result (an
+// event's: its event type) and argument list, to be swapped by world (ApplyWords). The definitions are the game's and
+// stay put; only these fields change.
+struct TakenOver {
+    void* definition;
+    Kind kind;
+    void* armageddonCallback;
+    void* guerrillaCallback;
+    int armageddonResult;
+    int guerrillaResult;
+    const ArgList* armageddonArgs;
+    const ArgList* guerrillaArgs;
+};
+std::vector<TakenOver> g_takenOver;
+bool (*g_guerrillaWorld)() = nullptr;
+std::mutex g_applyLock;
+int g_applied = -1;  // whose words the taken-over definitions hold: -1 none yet, 0 Armageddon's, 1 Guerrilla's
+
+bool GuerrillaWorld() { return !g_guerrillaWorld || g_guerrillaWorld(); }
+
 Entry* Find(Entry* head, const char* word) {
     for (Entry* entry = head; entry; entry = entry->next)
         if (entry->word && _stricmp(entry->word, word) == 0) return entry;
@@ -218,12 +242,16 @@ void InstallWords() {
             auto callback = word.callback ? reinterpret_cast<ActionFn>(word.callback) : kNotPortedActions[i];
             if (Entry* entry = Find(*ActionDictionary(), word.name)) {
                 auto definition = static_cast<ActionDefinition*>(entry->definition);
+                TakenOver taken{definition, Kind::Action, reinterpret_cast<void*>(definition->callback), reinterpret_cast<void*>(callback),
+                                definition->result, word.result, definition->args, nullptr};
                 definition->callback = callback;
                 definition->result = word.result;
                 if (!SameArgs(definition->args, word.args)) {
                     definition->args = KeepArgs(word.args);
                     ++argsFixed;
                 }
+                taken.guerrillaArgs = definition->args;
+                g_takenOver.push_back(taken);
                 ++restored;
             } else {
                 g_actions.push_back({callback, KeepArgs(word.args), word.name, "guerrilla", word.result});
@@ -235,12 +263,16 @@ void InstallWords() {
             auto callback = word.callback ? reinterpret_cast<FunctionFn>(word.callback) : kNotPortedFunctions[i];
             if (Entry* entry = Find(*FunctionDictionary(), word.name)) {
                 auto definition = static_cast<FunctionDefinition*>(entry->definition);
+                TakenOver taken{definition, Kind::Function, reinterpret_cast<void*>(definition->callback), reinterpret_cast<void*>(callback),
+                                definition->result, word.result, definition->args, nullptr};
                 definition->callback = callback;
                 definition->result = word.result;
                 if (!SameArgs(definition->args, word.args)) {
                     definition->args = KeepArgs(word.args);
                     ++argsFixed;
                 }
+                taken.guerrillaArgs = definition->args;
+                g_takenOver.push_back(taken);
                 ++restored;
             } else {
                 g_functions.push_back({callback, word.result, KeepArgs(word.args), word.name, "guerrilla"});
@@ -254,9 +286,13 @@ void InstallWords() {
                 // One Armageddon changed (the dialogue events take a string where Guerrilla's
                 // scripts give a voice line): it becomes the mod's, told only of the mod's events.
                 auto definition = static_cast<EventDefinition*>(entry->definition);
+                TakenOver taken{definition, Kind::Event, reinterpret_cast<void*>(definition->callback), reinterpret_cast<void*>(callback),
+                                definition->eventType, kModEventType, definition->args, nullptr};
                 definition->callback = callback;
                 definition->eventType = kModEventType;
                 definition->args = KeepArgs(word.args);
+                taken.guerrillaArgs = definition->args;
+                g_takenOver.push_back(taken);
                 ++restored;
                 ++argsFixed;
                 continue;
@@ -269,15 +305,49 @@ void InstallWords() {
     }
     rfa::LogDetail("Guerrilla's script words: %d added, %d put back to Guerrilla's (%d with Guerrilla's arguments)", added,
              restored, argsFixed);
+    // g_applied stays -1: the first ApplyWords puts the set for the world in and says which.
+}
+
+// The taken-over definitions to Guerrilla's words (true) or back to Armageddon's (false). The words Guerrilla adds stay
+// in the dictionaries either way: Armageddon's scripts don't name them.
+void ApplyWords(bool guerrilla) {
+    std::lock_guard<std::mutex> lock(g_applyLock);
+    const int want = guerrilla ? 1 : 0;
+    if (g_applied == want) return;
+    for (const TakenOver& taken : g_takenOver) {
+        void* callback = guerrilla ? taken.guerrillaCallback : taken.armageddonCallback;
+        const int result = guerrilla ? taken.guerrillaResult : taken.armageddonResult;
+        const ArgList* args = guerrilla ? taken.guerrillaArgs : taken.armageddonArgs;
+        if (taken.kind == Kind::Action) {
+            auto definition = static_cast<ActionDefinition*>(taken.definition);
+            definition->callback = reinterpret_cast<ActionFn>(callback);
+            definition->result = result;
+            definition->args = args;
+        } else if (taken.kind == Kind::Function) {
+            auto definition = static_cast<FunctionDefinition*>(taken.definition);
+            definition->callback = reinterpret_cast<FunctionFn>(callback);
+            definition->result = result;
+            definition->args = args;
+        } else {
+            auto definition = static_cast<EventDefinition*>(taken.definition);
+            definition->callback = reinterpret_cast<EventFn>(callback);
+            definition->eventType = result;
+            definition->args = args;
+        }
+    }
+    g_applied = want;
+    rfa::Log("Script words: %s (%u of Armageddon's words %s)", guerrilla ? "Guerrilla's in this world" : "Armageddon's own in this world",
+             static_cast<unsigned>(g_takenOver.size()), guerrilla ? "taken over" : "as Armageddon has them");
 }
 
 int __cdecl LoadScript(const char* file) {
     std::call_once(g_installed, &InstallWords);
+    ApplyWords(GuerrillaWorld());  // before the file is read: its words' arguments are read with it
     return g_loadScript(file);
 }
 
 Node* __cdecl ParseNode(XmlElement* element, void* script) {
-    if (element && element->name) {
+    if (element && element->name && GuerrillaWorld()) {
         for (const HandleKind& kind : g_handleKinds) {
             if (_stricmp(element->name, kind.tag.c_str()) != 0) continue;
             const char* name = element->text ? element->text : "";
@@ -384,8 +454,45 @@ std::vector<BYTE*> OfGroup(int list, int group) {
 }
 }  // namespace
 
+bool ReaderOn() { return g_loadScript != nullptr; }
+
+bool FilesLocked() { return *reinterpret_cast<const volatile BYTE*>(0x290A67D) != 0; }
+
+// The game's own synchronous read while its files are locked (0x540840, reading gamestart_lvl.txt in play): the lock's
+// state (cf_get_lock 0xC96460); if set, off (cf_set_lock 0xC96450, cdecl, a byte); 0xA44EA0 (a counted pause: it tells
+// the file system, 0xC91200(0, .., 1)); the open; 0xA44EF0 (its end); the lock back on.
+auto const SetFilesLocked = reinterpret_cast<void(__cdecl*)(bool locked)>(0xC96450);
+auto const BeginLockedRead = reinterpret_cast<void(__cdecl*)()>(0xA44EA0);
+auto const EndLockedRead = reinterpret_cast<void(__cdecl*)()>(0xA44EF0);
+
+bool g_lastLocked = false;  // the last LoadFile read nothing because the files were locked
+
+void SetWorldTest(bool (*guerrillaWorld)()) { g_guerrillaWorld = guerrillaWorld; }
+
+const char* WhyNotRead() {
+    if (g_lastLocked) return "not read now: the game's files are locked (a level streaming in)";
+    return ReaderOn() ? "not found or not read (build the world again with GuerrillaBuilder.exe)"
+                      : "not read: Guerrilla's script words are off (Scripts=0 under [GuerrillaCampaign] in rfa_mods.ini)";
+}
+
 bool LoadFile(const char* file) {
+    g_lastLocked = false;
     if (!g_loadScript) return false;
+    if (FilesLocked()) {
+        if (!Playing()) {  // a level loading (or none in): no read now
+            g_lastLocked = true;
+            RFA_LOG_FIRST(8, "Scripts: %s not read now: the game's files are locked while the level loads (a read now would stop the game)", file);
+            return false;
+        }
+        // In play (our frame, on the game's thread): as 0x540840 reads.
+        SetFilesLocked(false);
+        BeginLockedRead();
+        const bool read = LoadScript(file) != 0;
+        EndLockedRead();
+        SetFilesLocked(true);
+        RFA_LOG_DETAIL_FIRST(20, "Scripts: %s %s with the game's files let go for it (as its own read in play, 0x540840)", file, read ? "read" : "not read");
+        return read;
+    }
     return LoadScript(file) != 0;  // as the game reads it (the words installed first)
 }
 

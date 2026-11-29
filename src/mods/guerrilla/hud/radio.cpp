@@ -29,11 +29,18 @@ int PushRadio(lua_State* L, const GuerrillaVoicesRadio& r) {
     using namespace rfa::game;
     char frequency[16];
     sprintf_s(frequency, "%d.%d", r.freqHi, r.freqLo);
+    // The activity's icon by its picture's name in our documents: the builder packs Guerrilla's pictures as rfg_ + their
+    // name (rfg_ui_map_icon_convoy); the campaign gives Guerrilla's (ui_map_icon_convoy). Otherwise radio_header_icon
+    // kept its document's own picture (an alert triangle: the user's run, 2026-11-28).
+    char icon[80] = {};
+    if (r.icon[0]) sprintf_s(icon, "%s%s", _strnicmp(r.icon, "rfg_", 4) == 0 ? "" : "rfg_", r.icon);
     lua_pushboolean(L, 1);
-    lua_pushstring(L, r.header);
+    // No name to show (ACTIVE, plain OFFCAM: Guerrilla shows none): a space, as an empty text_tag leaves the document's
+    // own "RADIO" in place.
+    lua_pushstring(L, r.header[0] ? r.header : " ");
     lua_pushstring(L, r.text);
     lua_pushnumber(L, r.secondsLeft);
-    lua_pushstring(L, r.icon);
+    lua_pushstring(L, icon);
     lua_pushboolean(L, r.textOn && r.text[0] ? 1 : 0);
     lua_pushboolean(L, r.asRadio);
     lua_pushstring(L, frequency);

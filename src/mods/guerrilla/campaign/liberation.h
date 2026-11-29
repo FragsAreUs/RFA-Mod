@@ -48,6 +48,9 @@ struct District {
     int minEdfProgression = 0;
     bool fixedMorale = false, fixedControl = false;  // disable_morale_change, disable_control_change
     float controlStart = 0.0f, moraleStart = 0.0f;   // territories.xtbl's, for a fresh campaign
+    // territories.xtbl's VFX_tint (0-1): every effect in the district is tinted so as it streams in (Guerrilla's
+    // object_effect::stream: vfx_effect::set_effect_material_tint with its district's m_vfx_tint).
+    float vfxTint[3] = {1.0f, 1.0f, 1.0f};
     // The last changes, for the HUD's meters (hud_ui_change_control / _morale): what changed, by how
     // much, when (the game's clock), and a count that goes up with each change.
     unsigned changes = 0;

@@ -98,7 +98,7 @@ public static partial class GuerrillaMapIcons
     static readonly (string What, string Tag)[] HintTags =
     [
         ("pan", "HM_FSM_PAN"), ("zoom", "MENU_ZOOM"), ("back", "MENU_BACK"), ("beacon", "HM_FSM_PLACE_NAV"),
-        ("center", "HM_FSM_CENTER"), ("salvage", "MENU_SALVAGE"),
+        ("remove_beacon", "HM_FSM_REMOVE_NAV"), ("center", "HM_FSM_CENTER"), ("salvage", "MENU_SALVAGE"),
     ];
 
     sealed record Element(string Picture, string? Caption, string? Description, bool OnWorldMap);
@@ -198,13 +198,18 @@ public static partial class GuerrillaMapIcons
         var stations = new List<string>
         {
             "; Guerrilla's safehouse stations: made by GuerrillaBuilder.exe from your copy of Guerrilla's zones.",
-            "; shop|x|y|z (an upgrade shop), cabinet|x|y|z (a weapon cabinet), text|what|text (the upgrade screen's words).",
+            "; shop|x|y|z|node x|y|z (an upgrade shop, its node's own place), cabinet|x|y|z|stand x|y|z|facing x|z|locker (a",
+            "; weapon cabinet, where Mason stands to open it, which way he faces, and its locker's handle in hex),",
+            "; text|what|text (the upgrade screen's words).",
         };
         uint upgradeClass = NameHashes.ClassHash("object_upgrade_node"), actionClass = NameHashes.ClassHash("object_action_node");
         var stationsAt = new List<(string Kind, System.Numerics.Vector3 At)>();
+        ReadCabinetInteraction(misc);
         foreach (PackfileEntry entry in zoneScripts.Entries.Where(e => e.Name.EndsWith(".rfgzone_pc", StringComparison.OrdinalIgnoreCase))
                                                            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase))
-            foreach (GuerrillaZoneObject zoneObject in GuerrillaZones.Objects(zoneScripts.Read(entry)))
+        {
+            var zoneObjects = GuerrillaZones.Objects(zoneScripts.Read(entry)).ToList();
+            foreach (GuerrillaZoneObject zoneObject in zoneObjects)
             {
                 string? kind = zoneObject.ClassHash == upgradeClass ? "shop"
                     : zoneObject.ClassHash == actionClass && zoneObject.Text("animation_type") == "Player Open Weapon Cabinet" ? "cabinet" : null;
@@ -212,8 +217,21 @@ public static partial class GuerrillaMapIcons
                 var at = (zoneObject.BoundsMin + zoneObject.BoundsMax) / 2;
                 if (stationsAt.Any(s => s.Kind == kind && System.Numerics.Vector3.Distance(s.At, at) < SamePlaceMetres)) continue;
                 stationsAt.Add((kind, at));
-                stations.Add(string.Join('|', kind, Number(at.X), Number(at.Y), Number(at.Z)));
+                string line = string.Join('|', kind, Number(at.X), Number(at.Y), Number(at.Z));
+                // A cabinet: where Mason stands to open it and which way he faces (CabinetStand), its ground marker's
+                // place too. A shop: its node's own place, its ground marker's (object_upgrade_node::start_effect, RM
+                // 0xA1E060: objective_highlight_ground_marker_add at the node, no offset).
+                // A cabinet's line ends with its locker's handle (the node's parent, the weapon_locker item: the world
+                // build keeps Guerrilla's handles), for the locker's own opening and closing animations.
+                if (kind == "cabinet" && CabinetStand(zoneObject, zoneObjects) is var (stand, facing))
+                    line += "|" + string.Join('|', Number(stand.X), Number(stand.Y), Number(stand.Z), Number(facing.X), Number(facing.Z),
+                                              zoneObject.Parent.ToString("X8"));
+                if (kind == "shop" && zoneObject.Value("op") is { Length: >= 12 } nodeOp)
+                    line += "|" + string.Join('|', Number(BitConverter.ToSingle(nodeOp, 0)), Number(BitConverter.ToSingle(nodeOp, 4)),
+                                              Number(BitConverter.ToSingle(nodeOp, 8)));
+                stations.Add(line);
             }
+        }
         foreach (var (what, tag) in ShopTags) stations.Add($"text|{what}|{Clean(Text(tag) ?? tag)}");
 
         int places = 0;
@@ -265,6 +283,45 @@ public static partial class GuerrillaMapIcons
     };
 
     static string Number(float value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    // Guerrilla's action node type "Player Open Weapon Cabinet" (action_node_types.xtbl): Mason snaps to the node's
+    // parent (snap_to_target Parent), at an offset in the parent's own frame and turned from it by a heading (its
+    // anim_state's object_interaction_info), then plays "ambient open locker" (and on leaving "ambient close locker").
+    // Read from Guerrilla's table by ReadCabinetInteraction; these are its values.
+    static System.Numerics.Vector3 CabinetOffset = new(-0.91f, 0, 0);
+    static float CabinetHeading = 90;
+
+    static void ReadCabinetInteraction(Packfile misc)
+    {
+        if (misc.Find("action_node_types.xtbl") is not { } entry) return;
+        var table = System.Xml.Linq.XDocument.Parse(Encoding.Latin1.GetString(misc.Read(entry)));
+        var type = table.Descendants("Ambient_Behaviors").FirstOrDefault(e => (string?)e.Element("Name") == "Player Open Weapon Cabinet");
+        var interaction = type?.Descendants("object_interaction_info").FirstOrDefault();
+        if (interaction == null) return;
+        static float Value(System.Xml.Linq.XElement? e) =>
+            float.TryParse((string?)e, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : 0;
+        var offset = interaction.Element("anim_offset");
+        CabinetOffset = new(Value(offset?.Element("X")), Value(offset?.Element("Y")), Value(offset?.Element("Z")));
+        CabinetHeading = Value(interaction.Element("anim_heading"));
+    }
+
+    /// <summary>
+    /// Where Mason stands at a weapon cabinet and which way he faces (its x and z), as Guerrilla's node type puts him:
+    /// the node's parent's place (its "op": the place, then its turn's rows right, up, forward) plus the offset in that
+    /// frame, facing the parent's forward turned by the heading (Volition's yaw: 90 degrees takes forward to right).
+    /// The node itself if it has no parent in the zone; null if there's no place.
+    /// </summary>
+    static (System.Numerics.Vector3 Stand, System.Numerics.Vector3 Facing)? CabinetStand(GuerrillaZoneObject node, List<GuerrillaZoneObject> zone)
+    {
+        GuerrillaZoneObject target = zone.FirstOrDefault(o => o.Handle == node.Parent) ?? node;
+        if (target.Value("op") is not { Length: >= 48 } op) return null;
+        System.Numerics.Vector3 Row(int at) => new(BitConverter.ToSingle(op, at), BitConverter.ToSingle(op, at + 4), BitConverter.ToSingle(op, at + 8));
+        System.Numerics.Vector3 place = Row(0), right = Row(12), up = Row(24), forward = Row(36);
+        var stand = place + right * CabinetOffset.X + up * CabinetOffset.Y + forward * CabinetOffset.Z;
+        float heading = CabinetHeading * MathF.PI / 180;
+        var facing = forward * MathF.Cos(heading) + right * MathF.Sin(heading);
+        return (stand, facing);
+    }
 
     static string Clean(string? text) => (text ?? "").Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ');
 

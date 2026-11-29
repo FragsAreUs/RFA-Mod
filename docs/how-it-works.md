@@ -904,6 +904,11 @@ documents (elements driven by a Lua script).
   and adds Guerrilla's others as Guerrilla did: `font_numbers` (its numbers: the ammo, prices,
   the maps'), which Armageddon ships but never loads, loaded and named, and `font_latin_numbers` /
   `font_header_latin_numbers` given the body and header fonts.
+- Guerrilla's screens are in Guerrilla's own letters: the builder brings Guerrilla's `font_body`
+  and `font_header` from your copy as `rfg_font_body` and `rfg_font_header` (their files, and the
+  names inside them), and points the screens' texts at those; the mod loads and names them.
+  Armageddon's own screens and menus keep Armageddon's fonts. The game takes only 7 font names, so
+  the mod keeps the names past those in a table of its own, and its font memory is made 2 MB.
 
 `editor\GuerrillaBuilder.exe` (its HUD; code in
 `src\editor\RfaFormats\Interface\`) makes the documents from the player's own copy of Guerrilla:
@@ -959,6 +964,9 @@ opened and closed with `MapKey=`).
   own over the frame, so an icon pinned to the rim sits whole over the frame's border. Each is
   Guerrilla's size: a square 26 pixels across at 1080p, three quarters of that when zoomed out;
   the north marker 40.
+- When you damage one of the EDF's important buildings, its health ("47%") shows in a small box
+  beside its icon on the minimap, as Guerrilla's did: for 3 seconds after each hit, then it fades
+  out over one more. A building beyond the minimap's edge has its box on the rim.
 - The zones' own pictures (13 MB in all), each as Guerrilla made it, come in four documents by
   quarter of the world (`rfg_ui_map_zones_nw`, `_ne`, `_sw`, `_se`), which the mod loads with the HUD
   and keeps until the next level load. Guerrilla streamed each with its zone, but Armageddon's
@@ -1132,6 +1140,26 @@ skeletons, and their dents.
   fully open, the game never moved it, and you climbed through it. The mod replaces the measurement
   with Guerrilla's (the shared function stays Armageddon's for everything else). `DoorLog=1` (off
   unless set) logs every door opening, closing and change of state.
+- **Climbing over a shut door** (`climbing.cpp`): on Guerrilla's APC the way up to the turret climbs
+  over the back of the shut rear door (the step "Transition Closed Door"). Guerrilla shuts that door
+  first and marks it "closed climbing", which keeps anyone from opening it under the climber; it does
+  so when the climb starts, and earlier, as soon as an entering person's path takes in the climb.
+  Armageddon has no APCs and dropped that code, so its transition start looked for the door's "open"
+  animation, found none, reported it every frame and opened the door under the climber. The mod wraps
+  the transition start (`0x654590`) and the node registration of the paths' registration (`0x64E830`,
+  where `0x6523A0` reserves an entering person's next nodes) and does what Guerrilla does there. The
+  rest (the open action refusing a "closed climbing" door, the record running out, the climb's
+  animation) Armageddon kept. Guerrilla does this only for the APC family; Armageddon keeps no vehicle
+  families, and in both games' tables only the APC's interactions have that step, so the step is the
+  test.
+- **The springs push once** (`turrets.cpp`, `SuspensionAsGuerrilla=1`): both games run Volition's own
+  suspension, which moves the car body by its springs and dampers itself and hands each wheel's force
+  on. Guerrilla's physics step uses those forces only for the tyres' grip and to push the ground.
+  Armageddon's newer one also adds them to the car body a second time (`0xB03F90`), so Guerrilla's cars
+  stood on about twice their springs: half the compression, the wheels a few centimetres from full
+  stretch, the front pair losing the ground over crests in a turn, and the car sliding wide. On
+  Guerrilla's cars the mod takes that second push off the body (the ground's push and the tyres' loads
+  stay); Armageddon's own vehicles, tuned on it, keep it.
 - **Room for vehicles in the world**: the game's object pools are made by start-up constructors, each
   carving its slots out of a buffer inside the pool object, sized for its count, and Armageddon made two
   of Guerrilla's smaller: parked vehicles' spots (vehicle spawn nodes) 12, Guerrilla's 128
@@ -1801,6 +1829,16 @@ Guerrilla (Guerrilla's `weapons.xtbl` names: `m16`, `enforcer`, `autoblaster`, `
   on those pairs (Mason's root is his hips; Darius's root never turns). Moved back, those pairs land
   within half a degree of Guerrilla's originals at the spine, head, feet and hands. Armageddon's
   mission-only moves (its cutscene and mission props) aren't in its preloaded animations and are left out.
+- **Mason's own blend tree, `rfg mason`** (`rfg_mason.blend_treex`, built with his set): Armageddon's player
+  tree with Guerrilla's turret stance. On a turret both games put the gunner in the turret's animation group,
+  but Armageddon's player tree then plays only a turning sidestep, held still, so Mason never stood at the gun
+  as Guerrilla has him. Guerrilla blends five poses by where the gun points against the body (turret left,
+  slight left, middle, slight right, right, 25 degrees apart) and plays a sidestep left or right while the
+  body turns after the gun. Mason's tree does the same from the inputs Armageddon already gives it: the gun's
+  heading, whether the body is turning, and which way the player turns. The rest is Armageddon's player tree
+  as it is. It goes in `mods\guerrilla_world\` and the overrides, listed in `blendTree_filenames.xtbl`
+  (shared with the walkers' trees, each build adding or taking out only its own file). The people's build
+  names it in Mason's character entry once it's there, so build the weapons, then the people.
   Mason's skeleton gets Darius's camera-lookat bone after his own (`PlayerRetarget.WithCameraLookat`,
   applied by the people's build and checked by this one), and Armageddon's moves keep Darius's track for
   it, so the camera follows a dodge or roll as it does Darius's. Jumping is Armageddon's too: its

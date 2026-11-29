@@ -49,6 +49,7 @@
 #include "handle_kinds.h"
 #include "hud/hud_api.h"
 #include "liberation.h"
+#include "marker_looks.h"
 #include "messages.h"
 #include "people/people_api.h"
 #include "save.h"
@@ -76,6 +77,9 @@ constexpr unsigned kNone = 0xFFFFFFFF;
 // Guerrilla's numbers.
 constexpr float kOfferLeast = 150.0f, kOfferMost = 400.0f;            // collect_spawn_objects
 constexpr float kInformantLeast = 80.0f, kIntroReach = 10.0f;          // wait_do_frame_inactive / _active
+// Ours: Guerrilla takes the nearest start that is streamed in (its object exists only then); here a start this near
+// the player (inside the 3 x 3 zones round him), so the informant and his flare are made in a loaded zone.
+constexpr float kInformantMost = 400.0f;
 constexpr float kUseSquared = 1.5f;                                    // player_is_near_offensive_raid_start
 constexpr int kGpsKeepMs = 5000;                                       // do_frame_player_wait: never under 5 s while the GPS target
 constexpr int kOrdersEveryMs = 5000, kNpcEveryMs = 500, kFuseMs = 10000, kCelebrationMs = 2000, kLeaveMs = 10000;
@@ -434,14 +438,22 @@ void ReadProgress() {
 }
 
 // Every raid's script (terr01_<row>.scriptx): its zone part (assign_buildings: raid_register_object, the restore list)
-// runs as it's read, as Guerrilla's zone scripts run when their zones load; read once a level.
-void ReadScripts() {
-    if (g_scriptsRead) return;
+// runs as it's read, as Guerrilla's zone scripts run when their zones load; read once a level. Ours: not in level_init
+// (the level is still streaming in then and the game's files are locked: a script read there stopped the game,
+// 2026-11-28 20:26) but once it's in, one file a frame while the files are free (RaidScriptsFrame).
+size_t g_nextScript = 0;
+int g_scriptsReadCount = 0;
+void ReadScriptsWhenFree() {
+    if (g_scriptsRead || !Player() || !Playing()) return;  // (LoadFile reads in play even while the files are locked)
+    if (g_nextScript < g_layouts.size()) {
+        if (script::LoadFile(("terr01_" + g_layouts[g_nextScript].set + ".scriptx").c_str())) ++g_scriptsReadCount;
+        ++g_nextScript;
+        if (g_nextScript < g_layouts.size()) return;
+    }
     g_scriptsRead = true;
-    int read = 0;
-    for (const Layout& l : g_layouts)
-        if (script::LoadFile(("terr01_" + l.set + ".scriptx").c_str())) ++read;
-    rfa::LogDetail("Raids: %d of %u raid scripts read (their targets registered as they run)", read, static_cast<unsigned>(g_layouts.size()));
+    rfa::LogDetail("Raids: %d of %u raid scripts read (their targets registered as they run)", g_scriptsReadCount, static_cast<unsigned>(g_layouts.size()));
+    if (g_scriptsReadCount == 0 && !g_layouts.empty())
+        RFA_LOG_FIRST(2, "Raids: none of the %u raid scripts read, so no raid has targets: %s", static_cast<unsigned>(g_layouts.size()), script::WhyNotRead());
 }
 
 bool Liberated(int district) {
@@ -514,8 +526,9 @@ public:
         if (!offensive_) {  // once for both kinds
             Load();
             g_targets.clear();
-            g_scriptsRead = false;
-            ReadScripts();
+            g_scriptsRead = false;  // read once the level is in (RaidScriptsFrame)
+            g_nextScript = 0;
+            g_scriptsReadCount = 0;
         }
         ReadProgress();
         ResetRun();
@@ -1401,6 +1414,7 @@ private:
             node = LevelOf(node);
             if (!node || !CanSpawn(*node)) continue;
             const float d2 = Distance2(s.spawn->pos, at);
+            if (d2 > kInformantMost * kInformantMost) continue;  // not streamed in (ours: by distance)
             if (d2 < best) {
                 best = d2;
                 nearest = &s;
@@ -1496,6 +1510,7 @@ private:
         if (number < 0) return;
         const Vector where{at.x, at.y + 0.02f, at.z};
         flare_ = EffectsPlay(number, &where.x, kIdentity, true, kNone, -1, kNone, false, 0, 0);
+        markers::TintedMarkerLook(flare_, markers::kGreen);  // the activity marker's colour (marker_looks.h)
     }
     void StopFlare() {
         if (flare_ >= 0)
@@ -1649,5 +1664,9 @@ void RaidStart(unsigned node) {
 }
 bool RaidAcceptSquad(unsigned squad) { return (g_defend && g_defend->AcceptSquad(squad)) || (g_attack && g_attack->AcceptSquad(squad)); }
 bool RaidRunning() { return (g_defend && g_defend->IsActive()) || (g_attack && g_attack->IsActive()); }
+
+// guerrilla_campaign's frame (the level in, the clock running): the raid scripts, a file a frame while the game's files
+// are free.
+void RaidScriptsFrame() { ReadScriptsWhenFree(); }
 
 }  // namespace campaign::activities

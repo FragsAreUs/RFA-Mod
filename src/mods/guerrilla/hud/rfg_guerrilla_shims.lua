@@ -13,11 +13,16 @@ TWEEN_STATE_IDLE = TWEEN_STATE_WAITING
 -- Lua's string library, which the game's Lua doesn't have: find, for a plain part, from the mod.
 string = { find = rfg_string_find }
 
+-- Guerrilla's own fonts, under the names the mod loads them by (see rfg_vint_set_property).
+local Guerrilla_fonts = { font_body = "rfg_font_body", font_header = "rfg_font_header" }
+
 -- Guerrilla's text sizes. Armageddon has fonts of the same names as Guerrilla's, drawn bigger (its font_body half as
 -- big again as Guerrilla's; its font_header a little taller), so GuerrillaBuilder.exe scales the texts of some of
 -- Guerrilla's documents by their font (Guerrilla's height over Armageddon's) and tells this script which, by the
 -- document's text elements' names (rfg_text_scales, later in the document's script). A text_scale Guerrilla's script
--- sets or reads is then scaled the same way, so its script works in Guerrilla's sizes as it did.
+-- sets or reads is then scaled the same way, so its script works in Guerrilla's sizes as it did. Since Guerrilla's
+-- own fonts came (2026-11-28) the documents' texts are in those, and nothing is scaled any more (the lists come
+-- empty); a font the builder doesn't bring would still be.
 -- All of it is local to this document's script (each document has its own copy of these shims): a global would live
 -- in one document's table, gone when that document unloads, and reading or making a global that isn't there is an
 -- error (2026-11-12: every document's script stopped on one, and the game crashed).
@@ -128,6 +133,15 @@ local function rfg_end_event_of(tween)
 end
 
 local function rfg_vint_set_property(handle, property, ...)
+	-- Guerrilla's own fonts: the mod loads them as rfg_font_body and rfg_font_header (Armageddon's fonts of Guerrilla's
+	-- names stay its own), and the builder points the documents' texts at those; a font Guerrilla's script sets, too.
+	if property == "font" then
+		local font = ...
+		local own = font ~= nil and Guerrilla_fonts[font] or nil
+		if own ~= nil then
+			return vint_set_property(handle, property, own)
+		end
+	end
 	if property == "end_event" then
 		local name = ...
 		End_events[handle] = type(name) == "string" and name ~= "" and name or nil

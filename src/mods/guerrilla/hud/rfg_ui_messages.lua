@@ -383,7 +383,7 @@ local function build_saving()
 		return
 	end
 	Saving_text = vint_object_create("rfg_saving_text", "text", group)
-	vint_set_property(Saving_text, "font", "font_body")
+	vint_set_property(Saving_text, "font", "rfg_font_body")	-- Guerrilla's own (the mod loads it so)
 	vint_set_property(Saving_text, "text_tag", SAVING_TEXT)
 	vint_set_property(Saving_text, "anchor", 145.28, 17.9)
 	vint_set_property(Saving_text, "scale", 0.7, 0.7)

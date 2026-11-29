@@ -265,6 +265,41 @@ public sealed class GuerrillaSoundBanks
     }
 
     /// <summary>
+    /// A streamed voice line's attenuation as Re-Mars-tered plays it (the user's choice, 2026-11-28: "Re-Mars-tered, all
+    /// voices"): its audiolib_prepare_streaming_sound makes every streamed 3D sound a keen 3D sound with the cue's
+    /// distances, and keen's calculateAttenuationAndAngle (RM 0xC34BE0) fades it again on top of audiolib's own
+    /// rolloff (<see cref="Attenuation"/>): t = clamp(d − nearer, 0, farther) / farther, −96.3 dB × t, and to nothing
+    /// over the last tenth of t. So the two summed in dB (the sizing session's finding: the kiosk's 5-70 m line −18 dB
+    /// at 18 m, where the 2009 game's single fade gave −5.6). Guerrilla streams its voices (their wave banks): the
+    /// people's lines and the kiosk's newsreader; the sounds it keeps in memory keep the single fade.
+    /// </summary>
+    public uint StreamedAttenuation(WwiseBankWriter bank, int index)
+    {
+        var (near, far) = index >= 0 && index < distances.Count ? distances[index] : (3f, 50f);
+        if (far <= near) far = near + 1;
+        var points = new List<(float, float)> { (0, 0), (near, 0) };
+        // Every 2.5 % of the range (keen's part is straight in dB, the rolloff's needs the points), closer at the end.
+        var at = Enumerable.Range(1, 39).Select(i => i * 0.025f).Concat(RolloffPoints).Where(t => t < 1).Distinct().OrderBy(t => t);
+        foreach (float t in at)
+        {
+            float d = near + (far - near) * t;
+            float db = Db(RolloffGain(t)) + KeenDb(d - near, far);
+            points.Add((d, Math.Max(WwiseBankWriter.Silent, db)));
+        }
+        points.Add((far, WwiseBankWriter.Silent));
+        return bank.Attenuation($"streamed:{near}-{far}", points);
+    }
+
+    /// <summary>keen's own fade (RM 0xC34BE0) at <paramref name="past"/> metres past the nearer distance, in dB.</summary>
+    static float KeenDb(float past, float far)
+    {
+        float t = Math.Clamp(past, 0, far) / far;
+        float gain = (float)Math.Pow(10, -96.3 * t / 20);
+        if (t > 0.9f) gain *= (1 - t) / 0.1f;
+        return Db(gain);
+    }
+
+    /// <summary>
     /// A far cue's attenuation. Guerrilla plays a far cue only for a listener at least the cue's nearer distance
     /// away, beside the near cue (which is silent past its own farther distance): so it is silent nearer than that,
     /// full there, and falls to nothing at its farther distance as any cue (<see cref="GuerrillaRolloff"/>).

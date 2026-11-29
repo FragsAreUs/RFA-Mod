@@ -170,7 +170,8 @@
 // axis and angle worked out as Guerrilla's are (the game's matrix and angle helpers otherwise); the
 // shared math function stays Armageddon's for everything else. With
 // [GuerrillaVehicles] DoorLog=1 (off unless set; not in the ini template) it also logs every door
-// opening and closing, each latch and unlatch, and each change of a door part's state.
+// opening and closing, each latch and unlatch, and each change of a door part's state. A climb over a
+// shut door (the APC's way to its turret, Guerrilla's vi_door_close_for_climb) is climbing.cpp's.
 #define RFA_MOD_NAME "guerrilla_vehicles"
 #include "rfa_mod.h"
 #include "rfa_guerrilla.h"
@@ -2126,6 +2127,9 @@ namespace gv { void StartTurrets(); }  // turrets.cpp
 namespace gv { void StartEntering(); }  // entering.cpp
 namespace gv { void StartGamepad(); }  // gamepad.cpp
 namespace gv { void StartRiders(); }  // riders.cpp
+namespace gv { void StartClimbing(); }  // climbing.cpp
+namespace gv { void StartMasonTree(); }  // mason_tree.cpp
+namespace gv { void StartFileLockWatch(); }  // cfile_watch.cpp
 
 void guerrilla_vehicles::Init() {
     if (rfa::ReadLogSwitch(L"GuerrillaVehicles")) rfa::LogDetail("Log=1: routine lines and the diagnoses (\"[guerrilla_vehicles:log]\") are on");
@@ -2133,6 +2137,7 @@ void guerrilla_vehicles::Init() {
         rfa::Log("Not the publicbeta build; nothing to do");
         return;
     }
+    gv::StartFileLockWatch();
     rfa::MoveTable("Animation sets", kAnimSets, kAnimSetSize, kGameMaxAnimSets, kAnimSetReferences, kAnimSetLimits, g_animSets, kMaxAnimSets);
     rfa::MoveTable("Bone infos", kBoneInfos, kBoneInfoSize, kGameMaxBoneInfos, kBoneInfoReferences, kBoneInfoLimits, g_boneInfos, kMaxBoneInfos);
     rfa::MoveTable("Animation triggers", kTriggers, kTriggerSize, kGameMaxTriggers, kTriggerReferences, kTriggerLimits, g_triggers, kMaxTriggers);
@@ -2163,6 +2168,8 @@ void guerrilla_vehicles::Init() {
     if (rfa::IniInt(L"GuerrillaVehicles", L"Dents", 1) != 0) TurnOnDents();
     else rfa::LogDetail("Dents: off ([GuerrillaVehicles] Dents=0)");
     HookDoors();
+    gv::StartClimbing();
+    gv::StartMasonTree();
     ReadSkeletonList();
     if (!g_skeletons.empty()) {
         g_loadSkeletons = reinterpret_cast<LoadSkeletonsFn>(rfa::HookFunction(kLoadSkeletons, kLoadSkeletonsPrologue, reinterpret_cast<void*>(&LoadSkeletons)));

@@ -1379,6 +1379,8 @@ function ui_main_menu_reset_mask_size( list_num )
 	local mask_bg1 = Vdo_base_object:new( "mask_bg1" )
 	local mask_bg2 = Vdo_base_object:new( "mask_bg2" )
 	local corner_w,corner_h = mask_corner:get_property( "screen_size" )
+	local rfa_active = _GetAnyGlobalSilent("rfa_theme_active_list") -- [RFA] Modern: the panel fits this list's entries
+	if rfa_active ~= nil then rfa_active(list_num == 2 and Sub_list or List) end -- [RFA] (vdo_button_highlight.lua)
 
 	if list_num == 1 then
 		mask_corner:set_property( "anchor", List.w - corner_w - mask_pad, -1*( List.h + mask_pad ) )

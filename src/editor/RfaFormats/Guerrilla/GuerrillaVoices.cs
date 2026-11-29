@@ -39,6 +39,8 @@ public sealed class GuerrillaVoices
     readonly Dictionary<string, byte[]> waveBanks = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<uint, int> firstVariationOfLine = [];
     readonly List<uint> subtitleKeyOfVariation = [];
+    readonly List<uint> cueKeyOfVariation = [];          // a variation's cue, by the cue's key (the vfdvp_pc cue's +0)
+    readonly Dictionary<uint, int> cueOfKey = [];         // a cue's key → its place in the vfdvp_pc
     readonly Dictionary<uint, string> subtitles = [];
 
     GuerrillaVoices(string persona, Packfile voices, byte[] lines, byte[] cueFile, byte[]? strings)
@@ -58,7 +60,11 @@ public sealed class GuerrillaVoices
         // (a key in the persona's le_strings) and its lip sync (0xFFFF none). Checked on OFFCAM and GMM01.
         int variationCount = BitConverter.ToInt32(lines, 0x4C), variationsAt = BitConverter.ToInt32(lines, 0x58);
         if (variationCount > 0 && variationsAt > 0 && variationsAt + 12L * variationCount <= lines.Length)
-            for (int i = 0; i < variationCount; i++) subtitleKeyOfVariation.Add(BitConverter.ToUInt32(lines, variationsAt + 12 * i + 4));
+            for (int i = 0; i < variationCount; i++)
+            {
+                cueKeyOfVariation.Add(BitConverter.ToUInt32(lines, variationsAt + 12 * i));
+                subtitleKeyOfVariation.Add(BitConverter.ToUInt32(lines, variationsAt + 12 * i + 4));
+            }
         // le_strings: magic 0xA84C7F73, version 2 (u16), the count (u16 at +6); entries from +10, each its key, its
         // length in bytes (u16) and its UTF-16 text, the next entry on a 4-byte boundary of the file.
         if (strings != null && strings.Length >= 10 && BitConverter.ToUInt32(strings, 0) == 0xA84C7F73)
@@ -78,6 +84,7 @@ public sealed class GuerrillaVoices
         for (int i = 0; i < cueCount; i++)
         {
             int o = 0x10 + 48 * i;
+            cueOfKey.TryAdd(BitConverter.ToUInt32(cueFile, o), i);
             cues.Add((BitConverter.ToUInt32(cueFile, o + 12), BitConverter.ToSingle(cueFile, o + 20), BitConverter.ToUInt16(cueFile, o + 24), cueFile[o + 26], cueFile[o + 27]));
         }
         foreach (var entry in voices.Entries.Where(e => e.Name.EndsWith(".xsb_pc", StringComparison.OrdinalIgnoreCase)))
@@ -104,20 +111,32 @@ public sealed class GuerrillaVoices
     /// <summary>The persona's line of this name (its first variation), or null if it has none.</summary>
     public Line? Find(string lineName)
     {
-        if (!cueOfLine.TryGetValue(GuerrillaSounds.Crc(lineName.ToLowerInvariant()), out int cue) || cue < 0 || cue >= cues.Count) return null;
-        return LineOfCue(lineName, cue);
+        if (!cueOfLine.TryGetValue(GuerrillaSounds.Crc(lineName.ToLowerInvariant()), out int first) || first < 0) return null;
+        int cue = CueOfVariation(first);
+        return cue >= 0 && cue < cues.Count ? LineOfCue(lineName, cue) : null;
     }
 
     /// <summary>
-    /// Every variation of the persona's line of this name, in Guerrilla's order (a line's record: its first cue and
-    /// how many follow it, +4 and +8; Guerrilla's get_next_valid_variation plays them in turn); empty if it has none.
+    /// Every variation of the persona's line of this name, in Guerrilla's order (a line's record: its first variation
+    /// and how many follow it, +4 and +8; Guerrilla's get_next_valid_variation plays them in turn); empty if it has none.
+    /// A variation names its cue by the cue's key (the variations' table +0, the vfdvp_pc cue's +0): the cue at the
+    /// variation's own number is another line's in most personas (GMM08: 223 of its 379; until 2026-11-28 the build
+    /// took that one, and lines played another's recording).
     /// </summary>
     public IReadOnlyList<Line> Variations(string lineName)
     {
         uint key = GuerrillaSounds.Crc(lineName.ToLowerInvariant());
         if (!cueOfLine.TryGetValue(key, out int first) || first < 0) return [];
         int count = variationsOfLine.GetValueOrDefault(key, 1);
-        return [.. Enumerable.Range(first, count).Where(c => c < cues.Count).Select(c => LineOfCue(lineName, c))];
+        return [.. Enumerable.Range(first, count).Select(CueOfVariation).Where(c => c >= 0 && c < cues.Count).Select(c => LineOfCue(lineName, c))];
+    }
+
+    /// <summary>The cue of a variation (by its key; by its number where the persona's file has no variations' table).</summary>
+    int CueOfVariation(int variation)
+    {
+        if (variation < cueKeyOfVariation.Count)
+            return cueOfKey.TryGetValue(cueKeyOfVariation[variation], out int cue) ? cue : -1;
+        return variation;
     }
 
     /// <summary>

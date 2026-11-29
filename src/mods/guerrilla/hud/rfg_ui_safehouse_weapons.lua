@@ -83,9 +83,16 @@ local function update(scroll, shine)
 	-- A move slides the list (SafehouseWeaponAnim); its icons are set when the slide ends (rfg_wepon_cab_tween_end).
 	-- The list runs top to bottom: Guerrilla slides it down (its "down") for the weapon above, the previous
 	-- (hud_ui_weapon_cabinet_process_animation_data RM 0x84B870: down is its "previous" flag), up for the next.
+	-- Its slide (animate_down) runs forward for the previous and reversed for the next: a reversed one starts from the
+	-- shifted place and slides back, so for the next the new icons are set first (they come in from a place on); for the
+	-- previous, when it ends (2026-11-28: set at the end both ways, scrolling down showed the old icons a place up first).
 	if scroll ~= 0 and call(sh_ws_set_animation, "sh_ws_set_animation", { true, scroll < 0, n = 2 }) then
-		Sliding = true
-		Slide_frames = 0
+		if scroll > 0 then
+			set_icons()
+		else
+			Sliding = true
+			Slide_frames = 0
+		end
 	else
 		set_icons()
 	end

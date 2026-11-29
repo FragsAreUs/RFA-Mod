@@ -684,6 +684,50 @@ WheelCar WhoseWheels(BYTE* instance) {
     return car;
 }
 
+// ---- The springs: once on the chassis, as Guerrilla's (2026-11-28, "still a pain to turn the vehicles")
+// Both games run Volition's own sub-stepped suspension (A 0x649F10, RM hk_custom_vehicle_suspension::calcSuspension
+// 0xBA7FE0, the same code): it moves a copy of the chassis by the springs and dampers in 1/60 s steps, sets the chassis's
+// own velocities to the copy's (A 0x64A4D7-0x64A4FA, RM 0xBA87F8-0xBA8834), and gives each wheel's mean force. Guerrilla's
+// step (Volition's copy of Havok 5.5's, applyHk550Action RM 0xBAE410) then uses those forces only for the tyres' loads
+// and a push on the ground under each wheel (0xBAECDB-0xBAEE92). Armageddon's (Havok 2010's) also runs its
+// applySuspensionForces (0xB03F90, from 0xB05014): for each wheel with a force above 0, force × dt along the contact
+// normal into the chassis's velocity accumulator (in the step's parameter block, linear +0xE0 and angular +0xF0, the
+// angular about the wheel's hard point), then the same onto the ground body (through the axle's accumulator at
+// +0x30 + 0x60 each, or the per-wheel impulses it hands back). So a car stood on about twice its springs: half the
+// resting compression (the pickup 0.03-0.07 m where its strength gives 0.08), its wheels a few cm from full extension,
+// the front pair losing the ground over crests in a turn, and the front's side force with it (the drive logs of
+// 2026-11-19). Armageddon's own cars were tuned on it. So on Guerrilla's cars the chassis's part of it is taken back
+// (its two vectors as they were before the call); the ground's part, the tyres' loads and the springs' own push stay.
+// [GuerrillaVehicles] SuspensionAsGuerrilla=0 turns it off.
+constexpr DWORD kApplySuspension = 0xB03F90;  // thiscall (instance; dt, wheels' forces, axles' ground bodies, the step's parameters, impulses out)
+constexpr DWORD kStepChassisVelocities = 0xE0;  // in the parameters: the chassis's linear velocity, then its angular (+0xF0)
+using ApplySuspensionFn = void(__fastcall*)(BYTE* instance, void* unused, float dt, const void* forces, const void* groundBodies, BYTE* parameters,
+                                            void* impulsesOut);
+ApplySuspensionFn g_applySuspension;
+
+void __fastcall ApplySuspension(BYTE* instance, void* unused, float dt, const void* forces, const void* groundBodies, BYTE* parameters, void* impulsesOut) {
+    if (!parameters || !WhoseWheels(instance).guerrilla) return g_applySuspension(instance, unused, dt, forces, groundBodies, parameters, impulsesOut);
+    alignas(16) BYTE chassis[32];
+    memcpy(chassis, parameters + kStepChassisVelocities, sizeof(chassis));
+    g_applySuspension(instance, unused, dt, forces, groundBodies, parameters, impulsesOut);
+    memcpy(parameters + kStepChassisVelocities, chassis, sizeof(chassis));
+    RFA_LOG_DETAIL_FIRST(10, "Driving: a Guerrilla car's springs pushed its chassis once, as Guerrilla's (Havok's second push taken back)");
+}
+
+void StartSuspensionAsGuerrilla() {
+    if (!rfa::IniInt(L"GuerrillaVehicles", L"SuspensionAsGuerrilla", 1)) {
+        rfa::LogDetail("Driving: Guerrilla's cars stand on their springs twice, as Armageddon's own ([GuerrillaVehicles] SuspensionAsGuerrilla=0)");
+        return;
+    }
+    const BYTE opening[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x44};  // push ebp / mov ebp,esp / and esp,0FFFFFFF0h / sub esp,44h
+    if (memcmp(reinterpret_cast<const void*>(kApplySuspension), opening, sizeof(opening)) != 0) {
+        rfa::Log("Driving: Havok's suspension step (0x%08lX) isn't as expected; Guerrilla's cars stand on their springs twice, as Armageddon's", kApplySuspension);
+        return;
+    }
+    g_applySuspension = reinterpret_cast<ApplySuspensionFn>(rfa::HookFunction(kApplySuspension, sizeof(opening), reinterpret_cast<void*>(&ApplySuspension)));
+    if (g_applySuspension) rfa::LogDetail("Driving: Guerrilla's cars' springs push the chassis once, as Guerrilla's (Armageddon's own cars keep its second push)");
+}
+
 // Guerrilla's cast of one wheel's ray: Armageddon's phantom walk (0xACBDA0), Guerrilla's collector.
 void CastAsGuerrilla(BYTE* collide, const BYTE* wheel, BYTE* out, BYTE* instance, WheelSkips* skips) {
     BYTE* phantom = At<BYTE*>(collide, kCollidePhantom);
@@ -1098,6 +1142,7 @@ void StartTurrets() {
     StartWalkerLog();
     StartDriveLog();
     StartFrictionAsGuerrilla();
+    StartSuspensionAsGuerrilla();
     StartWheelRays();
     g_watchLog = rfa::ReadLogSwitch(L"GuerrillaVehicles", L"TurretWatchLog");
     if (!rfa::IniInt(L"GuerrillaVehicles", L"DriverGunAsGuerrilla", 1)) {

@@ -22,8 +22,11 @@
 --     FS_Hints, with the PC keys written in);
 --   - names the district under the crosshair in the header, and shows the salvage count
 --     (Armageddon's salvage_hud).
--- Guerrilla's district control and morale meters and its district filter have nothing behind them in
--- Armageddon yet, so they stay hidden; so does the beacon's hint until beacons come.
+--   - shows Guerrilla's district meters (EDF control and morale) for the district under the crosshair,
+--     from the campaign (show_meters; the missions beside the control meter aren't ported);
+--   - shows the beacon's hint, PLACE BEACON or REMOVE BEACON on the right mouse button (the mod puts
+--     the nav beacon at the crosshair or takes it away).
+-- Guerrilla's district filter has nothing behind it in Armageddon yet, so it stays hidden.
 
 local SCREEN_W, SCREEN_H = 1280, 720    -- the document's layout
 local MAP_PIXELS = 1024                 -- Guerrilla's world map picture
@@ -52,11 +55,11 @@ local BEACON_COLOUR = { 250, 230, 0 }
 -- The hints' keys: Guerrilla's own PC key pictures (its sheet ui_bms_pc_buttons, from interface-pc), each
 -- 31 units square (the mouse wheel's 62 wide), anchored at their right edge as the document's pictures are.
 local KEY_PICTURES = { pan = { "rfg_key_06", "rfg_key_48", "rfg_key_49", "rfg_key_50" }, zoom = "rfg_key_133",
-	back = "rfg_key_124", center = "rfg_key_75" }
+	back = "rfg_key_124", center = "rfg_key_75", beacon = "rfg_key_65" }	-- the beacon's: the right mouse button
 local KEY_STEP = 33                     -- from one of the pan hint's four keys to the next
 local WHEEL_EXTRA = 31                  -- the wheel's picture is this much wider than a key's
 
-local HIDDEN = { "control_meter", "morale_meter", "district_filter_main", "fullscreen_map", "hint_group4" }
+local HIDDEN = { "control_meter", "morale_meter", "district_filter_main", "fullscreen_map" }	-- the meters: see show_meters
 
 local Map = 0                           -- our group: the map, over the black ground
 local Route_group = 0                   -- in Map: the convoy route's arrows
@@ -82,9 +85,15 @@ local Texts = {}                        -- the hints' words and the salvage labe
 local Labels = 0                        -- the document's map_label_screen_group
 local Labels_inserted = false
 local Hint_keys_made = false
+local Cursor = 0						-- the mouse's picture (see build_map)
+local Hint_beacon_shown = false			-- the beacon hint says REMOVE BEACON (there is one)
+local Hints_due = 0						-- frames left to lay the hints out again in (their sizes come a frame late)
+local METER_MOST = 192					-- Guerrilla's district meters' bars (CONTROL_METER_MAX, MORALE_METER_MAX)
 local Highlighted = nil
 local Open_frames = 0
 local Shown_district = nil
+local Has_message = false				-- whether guerrilla_hud has rfg_map_message
+local Message_shown = nil				-- Guerrilla's info box shown (nil: not set since the map opened)
 local Thread = -1
 
 local function find(name)
@@ -123,6 +132,13 @@ end
 
 local function build_map()
 	local root = find("scale_group")
+	-- The mouse, over everything: a click centres the map there (the mod's; see rfg_map_cursor). Guerrilla showed
+	-- Windows' own cursor, which Armageddon hides, so it's the game's own cursor picture.
+	if _GetAnyGlobalSilent("rfg_map_cursor") ~= nil then
+		Cursor = picture("rfg_fullmap_cursor", root, "ui_icon_mouse_cursor")
+		vint_set_property(Cursor, "visible", false)
+		vint_set_property(Cursor, "depth", -100)
+	end
 	local ground = picture("rfg_fullmap_ground", root, "rfg_ui_hud_base_square")
 	vint_set_property(ground, "scale", SCREEN_W, SCREEN_H)
 	vint_set_property(ground, "tint", 0, 0, 0)
@@ -144,6 +160,7 @@ local function build_map()
 	-- Guerrilla's fog of war over the parts of the world not yet seen (fog_of_war_render_fog_layer): drawn by guerrilla_hud
 	-- itself where this element comes, over the world and zone pictures, under the route, the icons and the player.
 	Has_fog = _GetAnyGlobalSilent("rfg_map_fog") ~= nil
+	Has_message = _GetAnyGlobalSilent("rfg_map_message") ~= nil and _GetAnyGlobalSilent("rfg_ui_fs_message") ~= nil
 	local fog = Has_fog and vint_object_create("rfg_fullmap_fog", "map", Map) or 0
 	if fog ~= nil and fog ~= 0 then
 		Fog_element = fog
@@ -231,10 +248,44 @@ local function show_hints()
 		text_x, text_y = vint_get_property(text, "anchor")
 		vint_set_property(text, "anchor", text_x + WHEEL_EXTRA, text_y)
 	end
-	rfg_ui_fs_update_hints({ "", Texts.beacon or "", KEY_PICTURES.pan[1], Texts.pan or "", KEY_PICTURES.zoom, Texts.zoom or "",
-		KEY_PICTURES.back, Texts.back or "", KEY_PICTURES.center, Texts.center or "", true, false, false, false, false }, "update")
-	-- No beacons yet: CENTER takes the hidden beacon hint's place (Guerrilla's layout put it after it).
-	vint_set_property(find("hint_group5"), "anchor", vint_get_property(find("hint_group4"), "anchor"))
+	-- The beacon's: Guerrilla's PLACE BEACON, or REMOVE BEACON while there is one (the right mouse button, the mod's).
+	local beacon_text = Texts.beacon or ""
+	if Hint_beacon_shown and Texts.remove_beacon ~= nil then
+		beacon_text = Texts.remove_beacon
+	end
+	rfg_ui_fs_update_hints({ KEY_PICTURES.beacon, beacon_text, KEY_PICTURES.pan[1], Texts.pan or "", KEY_PICTURES.zoom, Texts.zoom or "",
+		KEY_PICTURES.back, Texts.back or "", KEY_PICTURES.center, Texts.center or "", false, false, false, false, false }, "update")
+end
+
+-- Guerrilla's district meters (rfg_ui_fs_district_info, its FS_DistrictItem) for the district under the crosshair, hidden
+-- outside one (and without the campaign): the EDF's control (its bar, 192 units at most, and its number) and morale
+-- (its bar and its percent). Guerrilla's control meter also had a district's missions beside it (their icons, outlines
+-- and locks); missions aren't ported, so those stay hidden.
+local function show_meters(district)
+	local found, control, control_pct, morale_pct = false, 0, 0, 0
+	if district ~= "" and _GetAnyGlobalSilent("rfg_map_district_meters") ~= nil then
+		found, control, control_pct, morale_pct = rfg_map_district_meters(district)
+	end
+	vint_set_property(find("control_meter"), "visible", found)
+	vint_set_property(find("morale_meter"), "visible", found)
+	if not found then
+		return
+	end
+	local inverse = -(METER_MOST - floor(control_pct + 0.5) * METER_MOST * 0.01)
+	if inverse < 0 then
+		vint_set_property(find("meter_fill"), "scale", 24, inverse)
+	else
+		vint_set_property(find("meter_fill"), "scale", 24, 0)
+	end
+	vint_set_property(find("control_number"), "text_tag", "" .. control)
+	for i = 1, 6 do
+		vint_set_property(find("mission_icon" .. i), "visible", false)
+		vint_set_property(find("mission_outline" .. i), "visible", false)
+		vint_set_property(find("mission_lock" .. i), "visible", false)
+	end
+	local morale = floor(morale_pct + 0.5)
+	vint_set_property(find("morale_meter_fill"), "scale", 24, -(METER_MOST - morale * METER_MOST * 0.01))
+	vint_set_property(find("morale_number"), "text_tag", "" .. morale)
 end
 
 -- The highlight box: Guerrilla's FS_HighlightItem (active, title, description, icon, its angle, its
@@ -388,6 +439,10 @@ local function place_route(screen, on_screen, scale, centre_x, centre_y)
 		end
 	end
 	local shown, bx, by, size = rfg_map_beacon()
+	if (shown == true) ~= Hint_beacon_shown then
+		Hint_beacon_shown = shown == true
+		Hints_due = 2		-- the beacon hint's words changed: laid out again now and next frame (its new size)
+	end
 	local x, y = 0, 0
 	if shown then
 		x, y = screen(bx, by)
@@ -495,11 +550,39 @@ local function frame(map_x, map_y, heading, centre_x, centre_y, view, zoom_pct, 
 			vint_set_property(find("header_text"), "text_tag", district)
 		end
 		Shown_district = district
+		local ok, problem = pcall(show_meters, district)
+		if not ok then
+			log("the district meters: " .. tostring(problem))
+		end
+	end
+
+	if Cursor ~= 0 then
+		local shown, cursor_x, cursor_y = rfg_map_cursor()
+		vint_set_property(Cursor, "visible", shown == true)
+		if shown then
+			vint_set_property(Cursor, "anchor", cursor_x, cursor_y)
+		end
+	end
+
+	-- Guerrilla's message (its FS_Message, fsm_display_gps_warning: 2 s in the info box, a beacon refused under the
+	-- fog of war), through Guerrilla's own callback when it comes or goes (hidden at the opening).
+	if Has_message then
+		local shown, caption, text = rfg_map_message()
+		if shown ~= Message_shown then
+			Message_shown = shown
+			local ok, problem = pcall(rfg_ui_fs_message, { shown, caption, text, n = 3 })
+			if not ok then
+				log("the map's message: " .. tostring(problem))
+			end
+		end
 	end
 
 	Open_frames = Open_frames + 1
 	if Open_frames == 2 then
 		show_hints()	-- laid out by their sizes, which come with their drawing
+	elseif Open_frames > 2 and Hints_due > 0 then
+		Hints_due = Hints_due - 1
+		show_hints()
 	end
 end
 
@@ -524,6 +607,8 @@ local function follow()
 			-- Closed: its zone pictures are forgotten, as they may go while it's closed (and a picture
 			-- set before its texture went and came back draws what's no longer there: the 04:16 freeze).
 			Open_frames = 0
+			Shown_district = nil	-- the header and the meters shown afresh at the next opening
+			Message_shown = nil
 			for i = 1, TILES do
 				vint_set_property(Tile_handles[i], "visible", false)
 				Tile_shown[i] = nil

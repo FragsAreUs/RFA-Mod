@@ -80,3 +80,13 @@ int GuerrillaGear_UpgradeLevel(const char* name);
 
 // How the last purchase went, as a line of text into out ("" before any).
 void GuerrillaGear_Status(char* out, int size);
+
+// ---- Guerrilla's movement (movement.cpp), for guerrilla_vehicles' "rfg mason" blend tree
+
+// Whether the player is combat ready by Guerrilla's timer (human_set_combat_ready RM 0xA2EAE0): firing, throwing or a
+// power 15 s, a swing 5 s, each + 1.5 s; a reload only extends it; sprinting and vehicles end it. 1 or 0 (0 with gear
+// off). Set once a frame from the player's heading step, which runs while he is on foot (getting out of a vehicle,
+// the first step answers 0: vehicles end it), a 32-bit word read whole from
+// any thread; for the "rfg mason" tree's "ready mode" answer (guerrilla_vehicles mason_tree.cpp: "ready" while 1,
+// "non-ready" while 0: Guerrilla's ready / down-ready clips).
+int GuerrillaGear_PlayerCombatReady();

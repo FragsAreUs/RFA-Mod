@@ -162,6 +162,12 @@ int GuerrillaCampaign_District(int which, GuerrillaCampaignDistrict* info);
 // min_progression_edf), 3 the Marauders' (0-7). Level n is squad_level_(n+1). -1 while the campaign's systems rest.
 int GuerrillaCampaign_ProgressionLevel(int team);
 
+// For guerrilla_world's effects: the tint of the district at a place (x, y, z), as territories.xtbl's VFX_tint gives
+// it (0-1 each of red, green, blue: Parker 1, 0.89, 0.24; Dust 0.92, 0.94, 0.52; Eos 0.62, 0.88, 1; the rest white).
+// 1 and rgb filled in, or 0 (no district there, or the districts aren't read). The districts are read as the mod
+// starts, so this answers whether or not the campaign runs.
+int GuerrillaCampaign_DistrictEffectTint(const float* position, float* rgb);
+
 // For guerrilla_gear: whether the district of that name (Guerrilla's, as upgrades.xtbl's District_Liberated names
 // it: "Parker", "Dust", ...) is liberated: 1 yes, 0 not yet, -1 no such district.
 int GuerrillaCampaign_DistrictLiberated(const char* name);

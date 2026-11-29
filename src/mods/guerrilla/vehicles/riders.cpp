@@ -70,6 +70,8 @@
 
 namespace gv {
 
+bool EnterRequestHooked();  // entering.cpp: its hook on the enter request is in
+
 namespace {
 
 // ---- The game's functions and fields (Armageddon's, publicbeta)
@@ -358,7 +360,8 @@ int GunSeat(BYTE* vehicle) {
     return mountInfo ? Field<int>(mountInfo, 8) : -1;
 }
 
-bool __cdecl PlayerRequestEnter(BYTE* human, BYTE* vehicle, int* enter) {
+// The rule (and its log, with RiderLog) on the player's enter request, then the next of the request's hooks (or the game's).
+bool RidersEnter(BYTE* human, BYTE* vehicle, int* enter, RequestEnterFn next) {
     if (human && vehicle && enter && g_railVehicle != kNone && Handle(vehicle) == g_railVehicle && human == Player() && VehicleOf(human) != g_railVehicle) {
         const int seat = GunSeat(vehicle);
         if (seat >= 0) {
@@ -367,11 +370,11 @@ bool __cdecl PlayerRequestEnter(BYTE* human, BYTE* vehicle, int* enter) {
             RFA_LOG_DETAIL_FIRST(20, "Riders: the player gets into the rail's %s: its gun's seat %d (Guerrilla's player_use_vehicle)", VehicleName(vehicle), seat);
         }
     }
-    if (!g_log) return g_requestEnter(human, vehicle, enter);
+    if (!g_log) return next(human, vehicle, enter);
     char driver[200] = "";
     const bool watch = human && vehicle && Watching() && human == Player() && VehicleOf(human) != Handle(vehicle);
     if (watch) DescribeDriver(vehicle, driver, sizeof(driver));
-    const bool asked = g_requestEnter(human, vehicle, enter);
+    const bool asked = next(human, vehicle, enter);
     if (!human || !vehicle || !Watching() || human != Player()) return asked;
     int riders = 0;
     for (int seat = 0, seats = Seats(vehicle); seat < seats; ++seat)
@@ -393,6 +396,8 @@ bool __cdecl PlayerRequestEnter(BYTE* human, BYTE* vehicle, int* enter) {
         }
     return asked;
 }
+
+bool __cdecl PlayerRequestEnter(BYTE* human, BYTE* vehicle, int* enter) { return RidersEnter(human, vehicle, enter, g_requestEnter); }
 
 void WatchFrame() {
     if (g_watch.vehicle == kNone) return;
@@ -826,6 +831,9 @@ Fn Hook(const char* what, DWORD address, std::initializer_list<BYTE> opening, vo
 
 }  // namespace
 
+// For entering.cpp's hook on the enter request: the riders' rule, then next.
+bool RidersEnterRequest(BYTE* human, BYTE* vehicle, int* enter, bool(__cdecl* next)(BYTE*, BYTE*, int*)) { return RidersEnter(human, vehicle, enter, next); }
+
 void RidersFrame() {
     ExitQuestionFrame();
     ChangeSeatFrame();
@@ -868,9 +876,13 @@ void StartRiders() {
     // The exit key's player_use_vehicle always (riding shotgun's exit question).
     g_playerUseVehicle = Hook<PlayerUseVehicleFn>("player_use_vehicle", kPlayerUseVehicle, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x24},
                                                   reinterpret_cast<void*>(&PlayerUseVehicle));
-    // The enter request always (the rail vehicle's gun seat), its log with RiderLog.
-    g_requestEnter = Hook<RequestEnterFn>("vehicle_interaction_request_enter", kRequestEnter, {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x45, 0x10},
-                                          reinterpret_cast<void*>(&PlayerRequestEnter));
+    // The enter request always (the rail vehicle's gun seat), its log with RiderLog: through entering.cpp's hook on it when
+    // that one is in (it was made first: two hooks on one function can't both be), else a hook of its own.
+    if (EnterRequestHooked())
+        rfa::LogDetail("Riders: the player's enter request goes through entering.cpp's hook on vehicle_interaction_request_enter (the rail's gun seat)");
+    else
+        g_requestEnter = Hook<RequestEnterFn>("vehicle_interaction_request_enter", kRequestEnter, {0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x45, 0x10},
+                                              reinterpret_cast<void*>(&PlayerRequestEnter));
     if (!g_log) return;  // the riders' log needs RiderLog=1 and Log=1
     g_usable = Hook<UsableFn>("vehicle_is_usable", kUsable, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x74}, reinterpret_cast<void*>(&Usable));
     g_testBullet = Hook<TestBulletFn>("weapons_test_bullet", kTestBullet, {0x55, 0x8B, 0xEC, 0xB8, 0x64, 0x24, 0x00, 0x00}, reinterpret_cast<void*>(&TestBullet));

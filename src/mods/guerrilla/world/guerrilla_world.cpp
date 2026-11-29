@@ -147,6 +147,7 @@
 #include <stdarg.h>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #pragma comment(lib, "user32.lib")  // the long frames' watchdog: GetForegroundWindow, GetWindowThreadProcessId
 
@@ -470,6 +471,9 @@ BuiltTable g_builtTables[] = {
     {"footsteps.xtbl", "Footsteps", {}},
     {"blendTree_filenames.xtbl", "Blend tree files", {}},
     {"rfg_walkers.blend_treex", "Guerrilla's walkers' blend trees", {}},
+    // Mason's own blend tree (Armageddon's player tree with Guerrilla's turret stance; the weapons' build's), in the
+    // same list; the people's build names it for him.
+    {"rfg_mason.blend_treex", "Mason's blend tree", {}},
     {"anim_set_filenames.xtbl", "Animation sets", {}},
     {"anim_files.xtbl", "Animation files", {}},
     {"anim_states.xtbl", "Animation states", {}},
@@ -8264,6 +8268,127 @@ void MoreEmitterRoom() {
     rfa::LogDetail("Effect emitters: the game holds %lu (its own %lu)", kEmitters, kGameEmitters);
 }
 
+// ---- Guerrilla's effect tints and looks
+//
+// An effect's colour in Guerrilla is its meshes' and particles' own times a tint the effect is given at run time
+// (vfx_effect +0x80 m_effect_material_tint, set_effect_material_tint RM 0xC9EEB0), which Guerrilla's effects files
+// don't hold. Every effect gets its district's as it streams in (object_effect::stream RM 0x74D39C: the district at its
+// place, its m_vfx_tint +0x13C, read from territories.xtbl's VFX_tint: Parker 255 226 62, Dust 234 239 133, Eos 159
+// 224 255, the rest white), and some code gives its own after (house arrest's hostage markers and the target markers
+// one of Highlight_colors RM 0x16B2660: red 0.78 0 0, orange 0.9 0.3 0, blue 0.01 0.03 0.78, green 0.2 1 0.5). So
+// Guerrilla's white ground marker gp_marker_target_a (two rods and a ring, rfg-vfx-glow2 and -anim-fade on white
+// textures) is the yellow-orange of Re-Mars-tered's Parker safehouse.
+// Armageddon's effect instance has the same tint at +0x80 (its object_effect::set_material_tint 0x4F8370, the instance
+// from 0x4D2C00) but gives it to the particles alone (its render update 0xB5CFE0 hands +0x80 to the particle group at
+// 0xB5D261); its meshes (the update 0xB5F2A0, called by the render update for each effect it draws: each instance of
+// the circular list at +0xBC, next at +0xD4) take their colour (+0xF0, red green blue alpha: 0x52F050) from their
+// colour keys times their opacity, the opacity keys times the instance's alpha (+0x48, 1 from its constructor
+// 0xB5B1A0; Guerrilla's alpha_fade there too), and their turn (+0x04, a 3 x 3; set with 0x602770, which marks it
+// changed) and place (+0x28, set with 0x52EF20) from their keys. So, in our worlds, after that update each mesh's colour is times the
+// tint, as Guerrilla's are; an effect not tinted yet is given its district's the first time it is drawn; and an
+// effect with a look (GuerrillaWorld_SetEffectLook) gets its alpha before the update and its meshes' turns scaled
+// after it, as Guerrilla's render callbacks give them after its update.
+// (Armageddon's own scale for an effect, effects.xtbl's scale_factor (effect info +0x54, the object +0x144) times the
+// object's +0x120 (1 from its set-up 0x4F4E70), goes to the instance's set_scale 0xB5F910, which scales its emitters
+// alone: a mesh effect isn't scaled by it.)
+constexpr DWORD kEffectMeshUpdate = 0xB5F2A0;
+constexpr size_t kEffectMeshUpdatePrologue = 6;  // push ebx / mov ebx,esp / sub esp,8
+using EffectMeshUpdateFn = void(__fastcall*)(BYTE* instance, void* unused);
+EffectMeshUpdateFn g_effectMeshUpdate;
+constexpr size_t kVfxHandle = 0x00, kVfxPosition = 0x08, kVfxAlpha = 0x48, kVfxTint = 0x80, kVfxMeshes = 0xBC;
+constexpr size_t kMeshTurn = 0x04, kMeshPlace = 0x28, kMeshNext = 0xD4, kMeshColour = 0xF0;
+using EffectInstanceFn = BYTE*(__fastcall*)(BYTE* effect, void* unused);
+auto const EffectInstance = reinterpret_cast<EffectInstanceFn>(0x4D2C00);
+using SetMeshTurnFn = void(__fastcall*)(BYTE* mesh, void* unused, const float* turn);
+auto const SetMeshTurn = reinterpret_cast<SetMeshTurnFn>(0x602770);
+using SetMeshPlaceFn = void(__fastcall*)(BYTE* mesh, void* unused, const float* place);
+auto const SetMeshPlace = reinterpret_cast<SetMeshPlaceFn>(0x52EF20);  // (+0x28, marked changed)
+
+struct EffectLook {
+    unsigned long effect;
+    float meshScale, alpha;
+    bool tinted;
+    float tint[3];
+};
+std::vector<EffectLook> g_effectLooks;
+std::unordered_set<int> g_districtTinted;  // the instances given their district's tint (their handles; forgotten past 8192)
+bool g_districtTints = true;        // [GuerrillaWorld] DistrictEffectTint=
+
+// The look listed for an effect instance, if any (each listed effect's instance looked up: a handful).
+EffectLook* LookOf(BYTE* instance) {
+    for (size_t i = 0; i < g_effectLooks.size();) {
+        BYTE* effect = ObjectFromHandle(kWorld, nullptr, static_cast<int>(g_effectLooks[i].effect));
+        if (!effect) {  // gone
+            g_effectLooks.erase(g_effectLooks.begin() + static_cast<long>(i));
+            continue;
+        }
+        if (EffectInstance(effect, nullptr) == instance) return &g_effectLooks[i];
+        ++i;
+    }
+    return nullptr;
+}
+
+void __fastcall EffectMeshUpdate(BYTE* instance, void* unused) {
+    if (!instance || !InOurWorld()) {
+        g_effectMeshUpdate(instance, unused);
+        return;
+    }
+    float* tint = reinterpret_cast<float*>(instance + kVfxTint);
+    // Its district's tint, the first time it is drawn (Guerrilla gives it as the effect streams in, before any code
+    // can give its own), unless it has another already.
+    const int handle = *reinterpret_cast<const int*>(instance + kVfxHandle);
+    if (g_districtTints && tint[0] == 1.0f && tint[1] == 1.0f && tint[2] == 1.0f && !g_districtTinted.count(handle)) {
+        if (g_districtTinted.size() >= 8192) g_districtTinted.clear();
+        g_districtTinted.insert(handle);
+        float rgb[3];
+        if (GuerrillaCampaign_DistrictEffectTint(reinterpret_cast<const float*>(instance + kVfxPosition), rgb))
+            for (int i = 0; i < 3; ++i) tint[i] = rgb[i];
+    }
+    EffectLook* look = g_effectLooks.empty() ? nullptr : LookOf(instance);
+    if (look) {
+        *reinterpret_cast<float*>(instance + kVfxAlpha) = look->alpha;
+        if (look->tinted)
+            for (int i = 0; i < 3; ++i) tint[i] = look->tint[i];
+    }
+    g_effectMeshUpdate(instance, unused);
+    BYTE* first = *reinterpret_cast<BYTE* const*>(instance + kVfxMeshes);
+    if (!first) return;
+    const bool tinted = tint[0] != 1.0f || tint[1] != 1.0f || tint[2] != 1.0f;
+    BYTE* mesh = first;
+    for (int guard = 0; mesh && guard < 256; ++guard) {
+        if (tinted) {
+            float* colour = reinterpret_cast<float*>(mesh + kMeshColour);
+            for (int i = 0; i < 3; ++i) colour[i] *= tint[i];
+        }
+        if (look && look->meshScale > 0.0f && look->meshScale != 1.0f) {
+            // The whole effect smaller about its place: each mesh's turn, and its place's offset from the effect's.
+            float turn[9], place[3];
+            memcpy(turn, mesh + kMeshTurn, sizeof(turn));
+            for (float& value : turn) value *= look->meshScale;
+            SetMeshTurn(mesh, nullptr, turn);
+            const float* centre = reinterpret_cast<const float*>(instance + kVfxPosition);
+            memcpy(place, mesh + kMeshPlace, sizeof(place));
+            for (int i = 0; i < 3; ++i) place[i] = centre[i] + (place[i] - centre[i]) * look->meshScale;
+            SetMeshPlace(mesh, nullptr, place);
+        }
+        BYTE* next = *reinterpret_cast<BYTE* const*>(mesh + kMeshNext);
+        mesh = next == first ? nullptr : next;
+    }
+}
+
+void InstallEffectTints() {
+    g_districtTints = rfa::IniInt(L"GuerrillaWorld", L"DistrictEffectTint", 1) != 0;
+    const BYTE opening[] = {0x53, 0x8B, 0xDC, 0x83, 0xEC, 0x08};
+    if (memcmp(reinterpret_cast<const void*>(kEffectMeshUpdate), opening, sizeof(opening)) == 0)
+        g_effectMeshUpdate = reinterpret_cast<EffectMeshUpdateFn>(rfa::HookFunction(kEffectMeshUpdate, kEffectMeshUpdatePrologue, reinterpret_cast<void*>(&EffectMeshUpdate)));
+    if (!g_effectMeshUpdate) {
+        rfa::Log("Effect tints: the game's effect mesh update (0x00B5F2A0) isn't as expected; effects' meshes stay untinted and unscaled");
+        return;
+    }
+    rfa::LogDetail("Effect tints: in our worlds effects' meshes take their tint as Guerrilla's do%s",
+                   g_districtTints ? ", and every effect its district's (territories.xtbl's VFX_tint)" : " (districts' tints off)");
+}
+
 // ---- Guerrilla's material events
 //
 // What a breaking piece plays. The game asks one function for it (0x684090, cdecl: the event's kind, its size 0-2,
@@ -12175,6 +12300,25 @@ int GuerrillaWorld_Buildings(float x, float z, float halfSize, GuerrillaWorldBui
     return count;
 }
 
+// The look a render callback of Guerrilla's gives an effect (see "Guerrilla's effect tints and looks").
+void GuerrillaWorld_SetEffectLook(unsigned long effect, float meshScale, float alpha, const float* tint) {
+    if (!guerrilla_world::Running() || !InOurWorld()) return;
+    auto known = std::find_if(g_effectLooks.begin(), g_effectLooks.end(), [&](const EffectLook& look) { return look.effect == effect; });
+    if (meshScale <= 0.0f) {
+        if (known == g_effectLooks.end()) return;
+        // Its own alpha again.
+        if (BYTE* object = ObjectFromHandle(kWorld, nullptr, static_cast<int>(effect)))
+            if (BYTE* instance = EffectInstance(object, nullptr)) *reinterpret_cast<float*>(instance + kVfxAlpha) = 1.0f;
+        g_effectLooks.erase(known);
+        return;
+    }
+    EffectLook look{effect, meshScale, alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha, tint != nullptr, {1.0f, 1.0f, 1.0f}};
+    if (tint)
+        for (int i = 0; i < 3; ++i) look.tint[i] = tint[i];
+    if (known != g_effectLooks.end()) *known = look;
+    else if (g_effectLooks.size() < 64) g_effectLooks.push_back(look);
+}
+
 // The game's Direct3D 11 device, as the game made it (see CreateDevice), for the parts that draw with it themselves
 // (guerrilla_hud's fog of war on the world map); null before the game has made it or while this part isn't running.
 void* GuerrillaWorld_D3DDevice() { return guerrilla_world::Running() ? g_device : nullptr; }
@@ -12322,6 +12466,7 @@ void guerrilla_world::Init() {
     MoreScriptPointRoom();
     MoreMaterialEffectRoom();
     LoadMaterialEvents();
+    InstallEffectTints();
     LoadWheelEffects();
     InstallBuildings();
     InstallTurbines();

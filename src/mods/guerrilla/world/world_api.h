@@ -39,6 +39,17 @@ struct GuerrillaWorldBuilding {
 // isn't ours, none. Call it on the game's thread.
 int GuerrillaWorld_Buildings(float x, float z, float halfSize, GuerrillaWorldBuilding* out, int most);
 
+// The look one of Guerrilla's render callbacks gives an effect every frame (guerrilla_world.cpp, "Guerrilla's effect
+// tints and looks"), for an effect object by its handle (what the game's effects_play gives): its meshes scaled by
+// `meshScale` about their own places, its alpha (0-1) multiplying every mesh's opacity, and, with `tint` not null,
+// its tint (red, green, blue 0-1: Guerrilla's set_effect_material_tint, as its house arrest and target markers give
+// theirs from Highlight_colors). Call it again to change the look; meshScale 0 lets go of it (the effect's own alpha
+// and size again). Kept until the effect is gone. In a world that isn't ours, nothing.
+// Guerrilla's objective_highlight_ground_marker_update_render_cb (RM 0xB2DD00), each frame: meshScale the marker's
+// radius x 0.65 over the mesh's size, alpha 0.3 within 0.5 m rising to 0.75 from 8 m (fl_parameter of the distance
+// squared, 0.25 to 64), no tint (the district's, given to every effect as it streams in, see there).
+void GuerrillaWorld_SetEffectLook(unsigned long effect, float meshScale, float alpha, const float* tint);
+
 // The game's Direct3D 11 device (an ID3D11Device*), for the parts that draw with it themselves (guerrilla_hud's fog of
 // war on the world map); null before the game has made it, or while the world part isn't running.
 void* GuerrillaWorld_D3DDevice();

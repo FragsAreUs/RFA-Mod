@@ -234,7 +234,7 @@ public sealed class GuerrillaKiosks
                     Volume = GuerrillaSoundBanks.Db(line.Volume) + line.SoundDb, Priority = GuerrillaSoundBanks.Priority(line.Rank, false),
                 };
                 uint sound = voiceBank.Sound(key, voiceBank.Medium(wave), false, settings, 0,
-                                             new WwiseBankWriter.Output(DialogueBus, voiceBanks.Attenuation(voiceBank, line.DistanceIndex), true));
+                                             new WwiseBankWriter.Output(DialogueBus, voiceBanks.StreamedAttenuation(voiceBank, line.DistanceIndex), true));  // Re-Mars-tered's double fade
                 voiceBank.Event(eventName, voiceBank.Play(key, sound));
                 voiceBank.Event(eventName + "_STOP", voiceBank.Stop(key, sound, 200));
                 double length = (double)wave.Samples.Length / wave.Channels / wave.Rate;

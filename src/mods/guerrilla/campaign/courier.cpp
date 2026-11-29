@@ -600,7 +600,8 @@ private:
     void ResetCourier() {
         end_ = nullptr;
         squad_ = attack_squads::Squad{};
-        car_ = leader_ = caseItem_ = kNone;
+        car_ = leader_ = caseItem_ = lastLeader_ = kNone;
+        simulated_ = killed_ = false;
         highlightedCar_ = highlightedLeader_ = highlightedCase_ = false;
         known_ = false;
         last_ = casePlace_ = Vector{};
@@ -632,7 +633,7 @@ private:
         for (const std::string& group : end_->def->baseData.scriptGroups) {
             const std::string file = "terr01_" + group + ".scriptx";
             if (!script::LoadFile(file.c_str())) {
-                rfa::Log("Courier %s: no script %s (build the world again with GuerrillaBuilder.exe); he runs without it", Name(), file.c_str());
+                RFA_LOG_FIRST(4, "Courier %s: his script %s %s; he runs without it", Name(), file.c_str(), script::WhyNotRead());
                 continue;
             }
             const int running = script::ActivateGroup(group.c_str());
@@ -666,7 +667,7 @@ private:
 
     // The case is on the maps while it lies dropped, not picked up; his place while his squad is alive and seen.
     bool CaseShown() const { return dropped_ && !retrieved_ && caseItem_ != kNone; }
-    bool PlaceKnown() const { return known_ && leader_ != kNone; }
+    bool PlaceKnown() const { return known_; }  // his, or (simulated) his squad's (get_courier_position)
 
     // get_subtitle (0x757D60), the first of his flags that's set: catching up, escaping, the data picked up, dropped,
     // at his destination, chased.
@@ -750,21 +751,35 @@ private:
     }
 
     // His squad now: its leader, its car, where he is (the car's place while he's in it), the car's speed.
+    // get_courier_position (0x76BFE0): a squad simulated (no one of it made, as when it is far from the player) is where
+    // its squad object is; else where its leader is. Ours: a squad with no living member is simulated unless its last
+    // leader lies dead (Armageddon's squads have no simulated flag read here); before, one whose people the game took
+    // away out of view counted as killed, and the run started with the case dropped far off.
     void Look() {
         const std::vector<BYTE*> members = attack_squads::Members(squad_.squad);
         if (!members.empty()) {
             squad_.hadMembers = true;
             leader_ = HandleOf(members[0]);
+            lastLeader_ = leader_;
+            simulated_ = false;
             const DWORD car = attack_squads::VehicleOf(squad_, members);
             if (car != kNone) car_ = car;
         } else {
             leader_ = kNone;
+            BYTE* body = lastLeader_ != kNone ? static_cast<BYTE*>(ObjectFromHandle(lastLeader_)) : nullptr;
+            if (body && IsDead(body) && !killed_) {
+                killed_ = true;
+                rfa::LogDetail("Courier %s: killed", Name());
+            }
+            if (!killed_ && !simulated_) rfa::LogDetail("Courier %s: no one of his squad is in the world (simulated): where his squad is", Name());
+            simulated_ = !killed_;
         }
         BYTE* leader = leader_ != kNone ? static_cast<BYTE*>(ObjectFromHandle(leader_)) : nullptr;
         BYTE* car = Car();
         const bool inCar = leader && car && VehicleOfHuman(leader) == car_;
-        if (leader) {
-            const Vector now = inCar ? PositionOf(car) : PositionOf(leader);
+        const void* squadObject = simulated_ && squad_.squad != kNone ? ObjectFromHandle(squad_.squad) : nullptr;
+        if (leader || squadObject) {
+            const Vector now = leader ? (inCar ? PositionOf(car) : PositionOf(leader)) : PositionOf(squadObject);
             const int time = GameTime();
             if (known_ && lastSeenAt_ >= 0 && time > lastSeenAt_) carSpeed_ = sqrtf(Distance2(now, last_)) * 1000.0f / static_cast<float>(time - lastSeenAt_);
             last_ = now;
@@ -773,10 +788,11 @@ private:
         }
     }
 
+    // His squad is there: its object, and (once made) a living leader or no one of it made (simulated); not once killed.
     bool SquadAlive() const {
         if (squad_.squad == kNone || !ObjectFromHandle(squad_.squad)) return false;
         if (!squad_.hadMembers) return true;  // not made yet
-        return leader_ != kNone;
+        return leader_ != kNone || (simulated_ && !killed_);
     }
 
     // apply_vehicle_health_and_mass_attributes (0x76C340): once his car is his.
@@ -813,9 +829,10 @@ private:
         if (now < nextLook_) return;
         nextLook_ = now + kPollMs;
         if (!SquadAlive()) {
-            // Killed while offered: the run starts and the case drops where he was (never made: the offer ends).
-            if (!squad_.hadMembers) {
-                rfa::LogDetail("Courier %s: his squad went before it was made; the offer ends", Name());
+            // Killed while offered: the run starts and the case drops where he was (never made, or gone while
+            // simulated: activity_kill, the offer ends).
+            if (!squad_.hadMembers || (simulated_ && !killed_)) {
+                rfa::LogDetail("Courier %s: his squad went %s; the offer ends", Name(), squad_.hadMembers ? "while no one of it was in the world" : "before it was made");
                 Kill();
                 return;
             }
@@ -1020,6 +1037,9 @@ private:
     EndPoint* end_ = nullptr;
     attack_squads::Squad squad_{};
     DWORD car_ = kNone, leader_ = kNone, caseItem_ = kNone;
+    DWORD lastLeader_ = kNone;    // the last leader seen alive (his body tells killed from taken away)
+    bool simulated_ = false;      // no one of his squad in the world (Guerrilla's object_squad::simulated)
+    bool killed_ = false;         // his last leader lies dead
     bool highlightedCar_ = false, highlightedLeader_ = false, highlightedCase_ = false;
     bool known_ = false;          // where he is, at least once
     Vector last_{};               // his place (his car's while he's in it)

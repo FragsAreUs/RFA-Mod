@@ -113,6 +113,7 @@ public static class GuerrillaActions
             "# type<TAB>name<TAB>rest s<TAB>state<TAB>least s<TAB>most s<TAB>entry clip<TAB>exit clip[<TAB>idle clip<TAB>least s<TAB>most s]...  (- for none)",
             "# node<TAB>squad node handle<TAB>type<TAB>spot x y z<TAB>facing x z[<TAB>parent<TAB>offset x y z<TAB>heading: the spot from the parent's Action_Node tag]",
             "# ped<TAB>action node handle<TAB>type<TAB>spot x y z<TAB>facing x z  (a node the walkers use)",
+            "# lines<TAB>type  (allow_ambient_lines);  keepheight<TAB>type  (ignore_y: put on the spot at the person's own height)",
             "# prop<TAB>type<TAB>its prop (an item)<TAB>the wearer's point<TAB>the item's point<TAB>entry|after<TAB>exit|complete<TAB>always-on effect<TAB>its point[<TAB>action<TAB>effect<TAB>point]...",
         };
         var props = Props(guerrillaTables).GroupBy(XtblFile.EntryName, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -130,6 +131,10 @@ public static class GuerrillaActions
             // Its people's everyday lines (node_flags allow_ambient_lines: Guerrilla's play_ambient_voice_lines).
             if ((info.Element("node_flags")?.Elements ?? []).Any(f => f.Value.Trim().Equals("allow_ambient_lines", StringComparison.OrdinalIgnoreCase)))
                 lines.Add($"lines\t{name}");
+            // node_flags ignore_y: Guerrilla's enter puts the person on the spot at its own height (RM 0xAA406C), not
+            // the spot's; the Eos Store Clerk's offset is 1.365 m down from its counter's Action_Node tag.
+            if ((info.Element("node_flags")?.Elements ?? []).Any(f => f.Value.Trim().Equals("ignore_y", StringComparison.OrdinalIgnoreCase)))
+                lines.Add($"keepheight\t{name}");
             // Its prop (ambinet_prop_info, sic): when it's made and taken, and what ambient_prop_info.xtbl says of it.
             var propInfo = info.Element("ambinet_prop_info");
             if (propInfo?.ValueOf("ambient_prop_type")?.Trim() is { Length: > 0 } propName && props.TryGetValue(propName, out var prop))

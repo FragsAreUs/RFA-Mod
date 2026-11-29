@@ -383,6 +383,13 @@ public static class GuerrillaPeople
             var ours = CharacterEntry(entry, description, ported.SetFile, rig, Item, sharedWith, log,
                                       isPlayer ? gameCharacters.Entries.FirstOrDefault(e => XtblFile.EntryName(e).Equals(DariusCharacter, StringComparison.OrdinalIgnoreCase)) : null,
                                       propsOf.GetValueOrDefault(sharedWith ?? name), headsOf.GetValueOrDefault(sharedWith ?? name));
+            // The player's blend tree: Mason's own once the weapons' build has written it (Armageddon's player tree with
+            // Guerrilla's turret stance, GuerrillaPlayerAnimations.MasonTreeName), else Darius's, as his other player fields.
+            if (isPlayer && File.Exists(Path.Combine(worldFolder, GuerrillaPlayerAnimations.MasonTreeFile)))
+            {
+                (ours.Element("Blend_Tree") ?? ours.AddElement("Blend_Tree")).Value = GuerrillaPlayerAnimations.MasonTreeName;
+                log.Add($"blend tree \"{GuerrillaPlayerAnimations.MasonTreeName}\" (the weapons' build's: Armageddon's player tree with Guerrilla's turret stance)");
+            }
             // Its footsteps: Guerrilla's entry, which the world's build adds under our name for it (GuerrillaFootsteps).
             if (ours.Element("FootstepsControl") is { } footsteps && footsteps.Value.Trim().Length > 0)
                 footsteps.Value = GuerrillaFootsteps.NameFor(footsteps.Value.Trim(), worldFolder);

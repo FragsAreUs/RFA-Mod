@@ -37,7 +37,7 @@ static class TableCheck
         public bool Stops => Kind is "missing" or "too long:";
     }
 
-    /// <summary>Checks the tables, then the world's rocks' collision (<see cref="CollisionCheck"/>), its ladders (<see cref="LadderCheck"/>), the cloth (<see cref="ClothCheck"/>) and the hinges (<see cref="ConstraintCheck"/>); logs what it finds. False if any table has a problem the game would stop on, the rocks' collision trees hide collision, a ladder doesn't hang on its building, a cloth won't load or fit its wearer, or a hinge doesn't join two movers of its zone.</summary>
+    /// <summary>Checks the tables, then the world's rocks' collision (<see cref="CollisionCheck"/>), its ladders (<see cref="LadderCheck"/>), the cloth (<see cref="ClothCheck"/>), the hinges (<see cref="ConstraintCheck"/>) and the interface scripts (<see cref="ScriptCheck"/>); logs what it finds. False if any table has a problem the game would stop on, the rocks' collision trees hide collision, a ladder doesn't hang on its building, a cloth won't load or fit its wearer, a hinge doesn't join two movers of its zone, or a script has more locals than Lua takes.</summary>
     public static bool Run(Setup setup, BuildLog log)
     {
         if (setup.Game == null) return true;
@@ -130,9 +130,11 @@ static class TableCheck
         bool constraints = ConstraintCheck.Run(setup, log);
         // And our sound banks, every event played without speakers on rfa_audio's engine (SoundCheck).
         bool sounds = SoundCheck.Run(setup, log);
+        // And the interface scripts, each within Lua's 200 locals in its main chunk (ScriptCheck).
+        bool scripts = ScriptCheck.Run(setup, log);
         // And the parts' files: each one a part wrote still there, and no new file's name twice (FileLists).
         bool layout = new FileLists(setup).Check(log);
-        return bad == 0 && solid && ladders && cloth && constraints && sounds && layout;
+        return bad == 0 && solid && ladders && cloth && constraints && sounds && scripts && layout;
     }
 
     /// <summary>

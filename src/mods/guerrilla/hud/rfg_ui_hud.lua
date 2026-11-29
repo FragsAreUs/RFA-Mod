@@ -49,7 +49,10 @@ local RADIUS = 40                       -- Guerrilla's minimap: metres from the 
 local SPEED_RADIUS = 0.5                -- and this much more per m/s of the vehicle's speed
 local TILES = 9
 local ICONS = 24                        -- icons shown at once (the nearest first come first)
-local ICON_SCALE = 0.55                 -- the important buildings' icons (40 x 40 pictures; Guerrilla's size not read yet)
+-- The important buildings' icons (40 x 40 pictures) before they're first sized: then they're Guerrilla's size as the
+-- other icons (ICON_UNITS by the zoom; 2026-11-28, against Re-Mars-tered's screenshot: its hex 20 pixels across at
+-- 1080p, ours at 0.55 25).
+local ICON_SCALE = 0.55
 -- Guerrilla's map icons' size (render_sticky_icons RM 0x878180, render_temp_icons 0x870F80, render_icons 0x877C20): each
 -- picture drawn as a square of +-13 screen pixels (0x1661250) times the zoom's scale (1 at its nearest zoom, down to
 -- Minimap_min_icon_scale 0.75 at its widest), whatever the picture's own size; the north marker a square of +-20
@@ -77,10 +80,11 @@ local NORTH_RIM = 80                    -- frame units from the middle: the octa
 -- Guerrilla's radio tags not found yet within the radius (collect_bftp_nodes 0x86D450, render_blast_from_the_past_tags
 -- 0x860310): a green ring (ui_map_icon_blip, 64 255 64) of +-3.5 at the minimap's scale, growing and fading over 750 ms
 -- of every 3 s.
-local TAGS = 8
-local TAG_RING_UNITS = 2 * 3.5 * 1.5    -- across, at its biggest
-local TAG_RING_SECONDS, TAG_RING_EVERY = 0.75, 3.0
-local TAG_RING_COLOUR = { 64, 255, 64 }
+local Tag = {}
+Tag.TAGS = 8
+Tag.TAG_RING_UNITS = 2 * 3.5 * 1.5    -- across, at its biggest
+Tag.TAG_RING_SECONDS, Tag.TAG_RING_EVERY = 0.75, 3.0
+Tag.TAG_RING_COLOUR = { 64, 255, 64 }
 -- What other mods give the minimap (the mod's rfg_map_* calls; nothing of one whose mod is older):
 --   the campaign: an activity running hides the activities' starts (and doesn't pin the important buildings), a mission
 --   hides the safehouse and missions' starts; a start done is grey (Completed_icon_color 130 130 130);
@@ -93,10 +97,38 @@ local TAG_RING_COLOUR = { 64, 255, 64 }
 --   sticky, closest sticky (only the 3 nearest), or a convert's 0.5 s pop.
 local DONE_COLOUR = { 130, 130, 130 }
 local BUILDINGS = 12
-local EXPLOSIVES = 8
-local EXPLOSIVE_UNITS, EXPLOSIVE_RING_UNITS, EXPLOSIVE_RING_SECONDS = 2.5, 7.5, 0.5
-local EXPLOSIVE_COLOURS = { [0] = { 255, 255, 255 }, { 255, 128, 0 }, { 0, 128, 128 } }
-local LOOSE_CHARGE_ALPHA = 0.35
+-- Guerrilla's damage labels (cartographer::render_structures_post RM 0x86FF50): next to an important building's icon,
+-- for 3 s after its health last moved, its health "NN%" (1 to 99; the mod's rfg_map_building) in Number_font at 0.5 of
+-- Guerrilla's pixels, white, fading out over the 4th second; under it a ui_map_base_square drawn black (gr_set_color
+-- 0 0 0, not faded), the text's size and 2 pixels more, the text 2 pixels in from its top left. A building further than
+-- 0.9 of the radius has its label on the rim. Where the label sits beside the icon is ours: right of it, 1.1 times the
+-- icon's half away (at most 25 pixels: Guerrilla's), or left of it where that would pass the frame (Guerrilla's
+-- get_best_placement_info_for_string 0x863240, which fits it inside the frame's outline, isn't ported).
+-- (In one table, as the minimap's other groups below: Lua 5.1 takes at most 200 locals in a script's main chunk.)
+-- How it looks is Re-Mars-tered's (the user's screenshot, 2026-11-28: a building hit, 1920 x 1080): a light, slightly
+-- pink box (about 232 207 202) centred on the building's icon, about 40 x 30 pixels, the icon over it. There its "NN%"
+-- (Guerrilla's text, white) doesn't show on the light box; the user wants the box at the building and the % readable,
+-- so the % is beside the box, outside it, white as Guerrilla's. Its text is Number_font at Guerrilla's 0.5 (its
+-- interface's 720p units, as ours: the box's 30 pixels at 1080p are 20 of them).
+local Labels = {
+	most = 4,
+	shown_ms = 3000, fade_ms = 1000,
+	picture = "rfg_ui_map_base_square",
+	font = "font_numbers",
+	text_scale = 0.5,
+	box_colour = { 232, 207, 202 },
+	text_colour = { 255, 255, 255 },
+	box_width = 40 / PIXELS_PER_UNIT,
+	box_height = 30 / PIXELS_PER_UNIT,
+	margin = 2 / PIXELS_PER_UNIT,
+	boxes = {}, texts = {},
+	shown = {}, sizes = {},			-- each label's text and its box's size (frame units), or nil while hidden
+}
+local Explosive = {}
+Explosive.EXPLOSIVES = 8
+Explosive.EXPLOSIVE_UNITS, Explosive.EXPLOSIVE_RING_UNITS, Explosive.EXPLOSIVE_RING_SECONDS = 2.5, 7.5, 0.5
+Explosive.EXPLOSIVE_COLOURS = { [0] = { 255, 255, 255 }, { 255, 128, 0 }, { 0, 128, 128 } }
+Explosive.LOOSE_CHARGE_ALPHA = 0.35
 local MARKERS = 16
 -- The campaign's map rings (an activity's play area: green, red while the 5 s to go back count): Guerrilla's decals
 -- (add_decal RM 0x873F80, render_decals 0x870A20): its filled circle with an outline (ui_map_icon_circ_fill_outline, the
@@ -132,13 +164,14 @@ local BLIP_COLOURS = { [0] = { 200, 200, 200 }, { 240, 200, 52 }, { 148, 13, 0 }
 local SWEEP_PIXELS_PER_SECOND = 150
 local SWEEP_PICTURE = "rfg_ui_minimap_scan_line"
 local SWEEP_PICTURE_PIXELS = 128
-local RING_PICTURE = "rfg_ui_map_icon_ring"
-local RING_PIXELS = 24
-local RING_START = 0.5
-local RING_GROWTH = 6
-local RING_ACROSS = 2
-local RING_OPACITY = 128
-local RING_LIGHTER = 128
+local Ring = {}
+Ring.RING_PICTURE = "rfg_ui_map_icon_ring"
+Ring.RING_PIXELS = 24
+Ring.RING_START = 0.5
+Ring.RING_GROWTH = 6
+Ring.RING_ACROSS = 2
+Ring.RING_OPACITY = 128
+Ring.RING_LIGHTER = 128
 -- The game's Lua has no math or string library (its globals are checked: reading a missing one is
 -- an error), so these are written out.
 local QUARTER_TURN = 1.5707963267949
@@ -193,19 +226,20 @@ local Marker_rim_handles, Marker_rim_shown = {}, {}
 -- rfg_map_route_point, rfg_map_beacon). The arrows a fixed set, made once; those not needed hidden. They have a group of
 -- their own in the turned map: Armageddon's interface draws a document's elements through one 256-slot buffer
 -- (Process_stack 0x28C3B18), and a group's children past the slots left aren't drawn (the world map lost its picture so).
-local ROUTE_ARROWS = 32
-local ROUTE_PICTURE = "rfg_ui_fsmap_icon_arrow"
-local ROUTE_COLOUR = { 148, 13, 0 }
-local ROUTE_LIT_COLOUR = { 252, 22, 0 }
-local ROUTE_ARROW_PART = 0.6			-- an arrow's size, of an icon's (ours: Guerrilla's strip width isn't read)
-local BEACON_PICTURE = "rfg_ui_map_icon_end_point"
-local BEACON_COLOUR = { 250, 230, 0 }
+local Route = {}
+Route.ROUTE_ARROWS = 32
+Route.ROUTE_PICTURE = "rfg_ui_fsmap_icon_arrow"
+Route.ROUTE_COLOUR = { 148, 13, 0 }
+Route.ROUTE_LIT_COLOUR = { 252, 22, 0 }
+Route.ROUTE_ARROW_PART = 0.6			-- an arrow's size, of an icon's (ours: Guerrilla's strip width isn't read)
+Route.BEACON_PICTURE = "rfg_ui_map_icon_end_point"
+Route.BEACON_COLOUR = { 250, 230, 0 }
 local Has_route = false
 -- Guerrilla's GPS route to the nav beacon (render_mini RM 0x882328: its arrow picture at each point, 10 m apart, turned
 -- toward the next, coloured by the mod: rfg_map_gps, rfg_map_gps_point; those within 45 of Guerrilla's pixels past the
 -- map's edge), in a group of its own in the turned map. An arrow is Guerrilla's 18 x 10 pixels, by the zoom's icon scale.
-local GPS_ARROWS = 64
-local GPS_LENGTH, GPS_WIDTH, GPS_MARGIN = 18 / PIXELS_PER_UNIT, 10 / PIXELS_PER_UNIT, 45 / PIXELS_PER_UNIT
+Route.GPS_ARROWS = 64
+Route.GPS_LENGTH, Route.GPS_WIDTH, Route.GPS_MARGIN = 18 / PIXELS_PER_UNIT, 10 / PIXELS_PER_UNIT, 45 / PIXELS_PER_UNIT
 local Gps_handles, Gps_shown = {}, {}
 -- Both sets of arrows in groups of 16 inside their own group. The draw list (Process_stack, above) takes each group's
 -- children, the hidden ones too, before it draws them with the slots left; the turned map's own 149 and those above it
@@ -397,11 +431,11 @@ local function build_map()
 	-- Guerrilla's radio tags' rings, under the blips.
 	Has_tags = _GetAnyGlobalSilent("rfg_map_radio_tags") ~= nil
 	if Has_tags then
-		for i = 1, TAGS do
+		for i = 1, Tag.TAGS do
 			Tag_handles[i] = picture("rfg_minimap_tag" .. i, turn, "rfg_ui_map_icon_blip")
 			vint_set_property(Tag_handles[i], "visible", false)
 			vint_set_property(Tag_handles[i], "auto_offset", "c")
-			vint_set_property(Tag_handles[i], "tint", TAG_RING_COLOUR[1], TAG_RING_COLOUR[2], TAG_RING_COLOUR[3])
+			vint_set_property(Tag_handles[i], "tint", Tag.TAG_RING_COLOUR[1], Tag.TAG_RING_COLOUR[2], Tag.TAG_RING_COLOUR[3])
 			vint_set_property(Tag_handles[i], "depth", 0)
 		end
 	end
@@ -423,7 +457,24 @@ local function build_map()
 			vint_set_property(Building_rim_handles[i], "scale", ICON_SCALE, ICON_SCALE)
 			vint_set_property(Building_rim_handles[i], "depth", -4)	-- under the icons (-5) in the rim's layer
 		end
-		for i = 1, EXPLOSIVES do
+		-- The damage labels, upright over the icons (Guerrilla draws them after its icons): in the rim's layer only.
+		if Icons_on_rim then
+			for i = 1, Labels.most do
+				Labels.boxes[i] = picture("rfg_minimap_label_box" .. i, icon_layer, Labels.picture)
+				vint_set_property(Labels.boxes[i], "visible", false)
+				vint_set_property(Labels.boxes[i], "auto_offset", "nw")
+				vint_set_property(Labels.boxes[i], "tint", Labels.box_colour[1], Labels.box_colour[2], Labels.box_colour[3])
+				vint_set_property(Labels.boxes[i], "depth", -3)	-- under the pinned buildings' icons (-4)
+				Labels.texts[i] = make("rfg_minimap_label" .. i, "text", icon_layer)
+				vint_set_property(Labels.texts[i], "visible", false)
+				vint_set_property(Labels.texts[i], "font", Labels.font)
+				vint_set_property(Labels.texts[i], "auto_offset", "nw")
+				vint_set_property(Labels.texts[i], "scale", Labels.text_scale, Labels.text_scale)
+				vint_set_property(Labels.texts[i], "tint", Labels.text_colour[1], Labels.text_colour[2], Labels.text_colour[3])
+				vint_set_property(Labels.texts[i], "depth", -9)
+			end
+		end
+		for i = 1, Explosive.EXPLOSIVES do
 			Explosive_rings[i] = picture("rfg_minimap_explosive_ring" .. i, turn, "rfg_ui_map_icon_ring")
 			vint_set_property(Explosive_rings[i], "visible", false)
 			vint_set_property(Explosive_rings[i], "auto_offset", "c")
@@ -457,13 +508,13 @@ local function build_map()
 		vint_set_property(route_group, "depth", -1)
 		-- (No math library in the interface's Lua: the parts are counted.)
 		local part, parts = 0, 0
-		for i = 1, ROUTE_ARROWS do
+		for i = 1, Route.ROUTE_ARROWS do
 			if (i - 1) % ARROWS_A_GROUP == 0 then
 				parts = parts + 1
 				part = make("rfg_minimap_route_part" .. parts, "group", route_group)
 				vint_set_property(part, "depth", 0)
 			end
-			Route_handles[i] = picture("rfg_minimap_route" .. i, part, ROUTE_PICTURE)
+			Route_handles[i] = picture("rfg_minimap_route" .. i, part, Route.ROUTE_PICTURE)
 			vint_set_property(Route_handles[i], "visible", false)
 			vint_set_property(Route_handles[i], "auto_offset", "c")
 			vint_set_property(Route_handles[i], "depth", 0)
@@ -471,22 +522,22 @@ local function build_map()
 		local gps_group = make("rfg_minimap_gps", "group", turn)
 		vint_set_property(gps_group, "depth", -1)
 		parts = 0
-		for i = 1, GPS_ARROWS do
+		for i = 1, Route.GPS_ARROWS do
 			if (i - 1) % ARROWS_A_GROUP == 0 then
 				parts = parts + 1
 				part = make("rfg_minimap_gps_part" .. parts, "group", gps_group)
 				vint_set_property(part, "depth", 0)
 			end
-			Gps_handles[i] = picture("rfg_minimap_gps" .. i, part, ROUTE_PICTURE)
+			Gps_handles[i] = picture("rfg_minimap_gps" .. i, part, Route.ROUTE_PICTURE)
 			vint_set_property(Gps_handles[i], "visible", false)
 			vint_set_property(Gps_handles[i], "auto_offset", "c")
 		end
-		Beacon_handles[1] = picture("rfg_minimap_beacon", turn, BEACON_PICTURE)
-		Beacon_handles[2] = picture("rfg_minimap_beacon_rim", icon_layer, BEACON_PICTURE)
+		Beacon_handles[1] = picture("rfg_minimap_beacon", turn, Route.BEACON_PICTURE)
+		Beacon_handles[2] = picture("rfg_minimap_beacon_rim", icon_layer, Route.BEACON_PICTURE)
 		for i = 1, 2 do
 			vint_set_property(Beacon_handles[i], "visible", false)
 			vint_set_property(Beacon_handles[i], "auto_offset", "c")
-			vint_set_property(Beacon_handles[i], "tint", BEACON_COLOUR[1], BEACON_COLOUR[2], BEACON_COLOUR[3])
+			vint_set_property(Beacon_handles[i], "tint", Route.BEACON_COLOUR[1], Route.BEACON_COLOUR[2], Route.BEACON_COLOUR[3])
 			vint_set_property(Beacon_handles[i], "depth", -8)
 		end
 	end
@@ -515,7 +566,7 @@ local function build_map()
 	-- An older mod has neither (reading a global that isn't there is an error: Armageddon's own silent look).
 	if _GetAnyGlobalSilent("rfg_map_sweep_clock") ~= nil and _GetAnyGlobalSilent("rfg_sin_cos") ~= nil then
 		for i = 1, BLIPS do
-			Ring_handles[i] = picture("rfg_minimap_ring" .. i, turn, RING_PICTURE)
+			Ring_handles[i] = picture("rfg_minimap_ring" .. i, turn, Ring.RING_PICTURE)
 			vint_set_property(Ring_handles[i], "visible", false)
 			vint_set_property(Ring_handles[i], "auto_offset", "c")
 			vint_set_property(Ring_handles[i], "depth", -2)
@@ -565,7 +616,7 @@ local function behind_sweep(y)
 end
 
 local function lighter(value)
-	value = value + RING_LIGHTER
+	value = value + Ring.RING_LIGHTER
 	if value > 255 then
 		value = 255
 	end
@@ -637,9 +688,9 @@ local function place_blips(map_x, map_y, heading, radius, scale, world_scale)
 			end
 			vint_set_property(handle, "alpha", alpha)
 			if not vehicle then
-				ring_part = part * RING_GROWTH
+				ring_part = part * Ring.RING_GROWTH
 				if ring_part < 2 then
-					ring_alpha = RING_OPACITY * (2 - ring_part) / 255
+					ring_alpha = Ring.RING_OPACITY * (2 - ring_part) / 255
 					if ring_alpha > 1 then
 						ring_alpha = 1
 					end
@@ -669,7 +720,7 @@ local function place_blips(map_x, map_y, heading, radius, scale, world_scale)
 					end
 					Ring_shown[i] = colour
 				end
-				local ring_size = human_units * RING_ACROSS * (RING_START + ring_part) / RING_PIXELS
+				local ring_size = human_units * Ring.RING_ACROSS * (Ring.RING_START + ring_part) / Ring.RING_PIXELS
 				vint_set_property(ring, "anchor", anchor_x, anchor_y)
 				vint_set_property(ring, "scale", ring_size, ring_size)
 				vint_set_property(ring, "alpha", ring_alpha)
@@ -847,6 +898,65 @@ local function hide_from(handles, shown, first, most)
 	end
 end
 
+-- How many of the screen's units (a text's screen_size) one frame unit of the rim's layer is: read off a label's box,
+-- whose picture size and scale are known; nil if the game gives no sizes.
+function Labels.screen_per_unit(box)
+	local w = picture_size(box, Labels.picture)
+	local scale = vint_get_property(box, "scale")
+	local screen_w = vint_get_property(box, "screen_size")
+	if w == nil or scale == nil or screen_w == nil or w <= 0 or scale <= 0 or screen_w <= 0 then
+		return nil
+	end
+	return screen_w / (w * scale)
+end
+
+-- The i-th damage label at the icon at x, y (the rim's layer): the box centred on the icon, the health's text beside the
+-- box, outside it (right of it, or left near the frame's right edge); the text measured once a new figure shows.
+function Labels.show(i, x, y, health, since)
+	local box, text = Labels.boxes[i], Labels.texts[i]
+	local caption = tostring(health) .. "%"
+	if Labels.shown[i] ~= caption then
+		vint_set_property(text, "text_tag", caption)
+		if Labels.shown[i] == nil then
+			vint_set_property(box, "visible", true)
+			vint_set_property(text, "visible", true)
+		end
+		Labels.shown[i] = caption
+		local per_unit = Labels.screen_per_unit(box)
+		local text_w, text_h = vint_get_property(text, "screen_size")
+		local w, h = 24, 16		-- if the game gives no sizes
+		if per_unit ~= nil and text_w ~= nil and text_h ~= nil and text_w > 0 and text_h > 0 then
+			w, h = text_w / per_unit, text_h / per_unit
+		end
+		Labels.sizes[i] = { w, h }	-- the text's
+	end
+	local text_w, text_h = Labels.sizes[i][1], Labels.sizes[i][2]
+	local box_w, box_h = Labels.box_width, Labels.box_height
+	local text_left = x + box_w / 2 + Labels.margin
+	if text_left + text_w > FRAME / 2 then
+		text_left = x - box_w / 2 - Labels.margin - text_w
+	end
+	local picture_w, picture_h = picture_size(box, Labels.picture)
+	vint_set_property(box, "scale", box_w / picture_w, box_h / picture_h)
+	vint_set_property(box, "anchor", x - box_w / 2, y - box_h / 2)
+	vint_set_property(text, "anchor", text_left, y - text_h / 2)
+	local alpha = 1
+	if since > Labels.shown_ms then
+		alpha = 1 - (since - Labels.shown_ms) / Labels.fade_ms
+	end
+	vint_set_property(text, "alpha", alpha)
+end
+
+function Labels.hide_from(first)
+	for i = first, Labels.most do
+		if Labels.shown[i] ~= nil then
+			vint_set_property(Labels.boxes[i], "visible", false)
+			vint_set_property(Labels.texts[i], "visible", false)
+			Labels.shown[i] = nil
+		end
+	end
+end
+
 -- The important EDF buildings (the world's), the placed explosives (the gear's) and the people's markers.
 local function place_others(map_x, map_y, heading, radius, world_scale)
 	if not Has_others then
@@ -864,8 +974,17 @@ local function place_others(map_x, map_y, heading, radius, world_scale)
 		hide_from(Building_rim_handles, Building_rim_shown, 1, BUILDINGS)
 	end
 	local used = 0
+	local labels = 0
+	local has_labels = Labels.boxes[1] ~= nil
 	for i = 1, rfg_map_buildings() do
-		local bx, by, importance = rfg_map_building(i)
+		local bx, by, importance, health, since = rfg_map_building(i)
+		-- Its damage label, on the rim when it's further (whether or not its icon shows).
+		if has_labels and labels < Labels.most and since ~= nil and since >= 0 and since < Labels.shown_ms + Labels.fade_ms then
+			local lx, ly = on_minimap((bx - map_x) * world_scale, (by - map_y) * world_scale, true)
+			labels = labels + 1
+			local sx, sy = turned(lx, ly)
+			Labels.show(labels, sx, sy, health, since)
+		end
 		local x, y, shown = on_minimap((bx - map_x) * world_scale, (by - map_y) * world_scale, pinned)
 		if shown and used < BUILDINGS then
 			used = used + 1
@@ -874,6 +993,7 @@ local function place_others(map_x, map_y, heading, radius, world_scale)
 				picture = "rfg_ui_map_icon_phigh"
 			end
 			local handle = show_element(handles, shown_pictures, used, picture)
+			size_icon(handle, picture, Icon_units)	-- Guerrilla's icon size, as the other icons (see ICON_SCALE)
 			if on_rim then
 				vint_set_property(handle, "anchor", turned(x, y))
 			else
@@ -883,32 +1003,35 @@ local function place_others(map_x, map_y, heading, radius, world_scale)
 		end
 	end
 	hide_from(handles, shown_pictures, used + 1, BUILDINGS)
+	if has_labels then
+		Labels.hide_from(labels + 1)
+	end
 	-- Explosives inside the radius, and their rings every 0.5 s.
 	local phase = 0
 	if Sweep.clock ~= nil then
-		phase = (Sweep.clock % EXPLOSIVE_RING_SECONDS) / EXPLOSIVE_RING_SECONDS
+		phase = (Sweep.clock % Explosive.EXPLOSIVE_RING_SECONDS) / Explosive.EXPLOSIVE_RING_SECONDS
 	end
 	used = 0
 	for i = 1, rfg_map_explosives(radius) do
 		local ex, ey, kind, stuck = rfg_map_explosive(i)
 		local x, y, shown = on_minimap((ex - map_x) * world_scale, (ey - map_y) * world_scale, false)
-		if shown and used < EXPLOSIVES then
+		if shown and used < Explosive.EXPLOSIVES then
 			used = used + 1
-			local colour = EXPLOSIVE_COLOURS[kind] or EXPLOSIVE_COLOURS[0]
+			local colour = Explosive.EXPLOSIVE_COLOURS[kind] or Explosive.EXPLOSIVE_COLOURS[0]
 			local handle = show_element(Explosive_handles, Explosive_shown, used, "rfg_ui_map_icon_blip")
 			vint_set_property(handle, "anchor", x, y)
-			vint_set_property(handle, "scale", EXPLOSIVE_UNITS / BLIP_PIXELS, EXPLOSIVE_UNITS / BLIP_PIXELS)
+			vint_set_property(handle, "scale", Explosive.EXPLOSIVE_UNITS / BLIP_PIXELS, Explosive.EXPLOSIVE_UNITS / BLIP_PIXELS)
 			vint_set_property(handle, "tint", colour[1], colour[2], colour[3])
 			local loose = kind == 0 and not stuck
 			if loose then
-				vint_set_property(handle, "alpha", LOOSE_CHARGE_ALPHA)
+				vint_set_property(handle, "alpha", Explosive.LOOSE_CHARGE_ALPHA)
 			else
 				vint_set_property(handle, "alpha", 1)
 			end
 			local ring = Explosive_rings[used]
 			vint_set_property(ring, "visible", not loose)
 			if not loose then
-				local size = (EXPLOSIVE_UNITS + (EXPLOSIVE_RING_UNITS - EXPLOSIVE_UNITS) * phase) / BLIP_PIXELS
+				local size = (Explosive.EXPLOSIVE_UNITS + (Explosive.EXPLOSIVE_RING_UNITS - Explosive.EXPLOSIVE_UNITS) * phase) / BLIP_PIXELS
 				vint_set_property(ring, "anchor", x, y)
 				vint_set_property(ring, "scale", size, size)
 				vint_set_property(ring, "tint", colour[1], colour[2], colour[3])
@@ -916,12 +1039,12 @@ local function place_others(map_x, map_y, heading, radius, world_scale)
 			end
 		end
 	end
-	for i = used + 1, EXPLOSIVES do
+	for i = used + 1, Explosive.EXPLOSIVES do
 		if Explosive_shown[i] ~= nil then
 			vint_set_property(Explosive_rings[i], "visible", false)
 		end
 	end
-	hide_from(Explosive_handles, Explosive_shown, used + 1, EXPLOSIVES)
+	hide_from(Explosive_handles, Explosive_shown, used + 1, Explosive.EXPLOSIVES)
 	-- The people's markers: the closest-sticky ones only the 3 nearest.
 	local count = rfg_map_markers()
 	local closest = {}
@@ -997,10 +1120,10 @@ end
 -- The convoy's route (an arrow every arrow's width, those inside the radius) and the nav beacon.
 local function place_route(map_x, map_y, heading, world_scale)
 	local used = 0
-	local units = Icon_units * ROUTE_ARROW_PART
+	local units = Icon_units * Route.ROUTE_ARROW_PART
 	local count = rfg_map_route(units / world_scale, map_x, map_y, (FRAME / 2) / world_scale)
 	for i = 1, count do
-		if used >= ROUTE_ARROWS then
+		if used >= Route.ROUTE_ARROWS then
 			break
 		end
 		local mx, my, angle, lit = rfg_map_route_point(i)
@@ -1009,10 +1132,10 @@ local function place_route(map_x, map_y, heading, world_scale)
 			local handle = Route_handles[used]
 			vint_set_property(handle, "anchor", (mx - map_x) * world_scale, (my - map_y) * world_scale)
 			vint_set_property(handle, "rotation", angle)
-			size_icon(handle, ROUTE_PICTURE, units)
-			local colour = ROUTE_COLOUR
+			size_icon(handle, Route.ROUTE_PICTURE, units)
+			local colour = Route.ROUTE_COLOUR
 			if lit then
-				colour = ROUTE_LIT_COLOUR
+				colour = Route.ROUTE_LIT_COLOUR
 			end
 			vint_set_property(handle, "tint", colour[1], colour[2], colour[3])
 			if not Route_shown[used] then
@@ -1021,7 +1144,7 @@ local function place_route(map_x, map_y, heading, world_scale)
 			end
 		end
 	end
-	for i = used + 1, ROUTE_ARROWS do
+	for i = used + 1, Route.ROUTE_ARROWS do
 		if Route_shown[i] then
 			vint_set_property(Route_handles[i], "visible", false)
 			Route_shown[i] = nil
@@ -1030,10 +1153,10 @@ local function place_route(map_x, map_y, heading, world_scale)
 	-- The GPS route's arrows (points made at each search, every 2 s).
 	local gps_used = 0
 	local zoom = Icon_units / ICON_UNITS
-	local reach = FRAME / 2 + GPS_MARGIN
+	local reach = FRAME / 2 + Route.GPS_MARGIN
 	local gps_count = rfg_map_gps(false)
 	for i = 1, gps_count do
-		if gps_used >= GPS_ARROWS then
+		if gps_used >= Route.GPS_ARROWS then
 			break
 		end
 		local mx, my, angle, r, g, b = rfg_map_gps_point(i)
@@ -1042,10 +1165,10 @@ local function place_route(map_x, map_y, heading, world_scale)
 			if x * x + y * y <= reach * reach then
 				gps_used = gps_used + 1
 				local handle = Gps_handles[gps_used]
-				local w, h = picture_size(handle, ROUTE_PICTURE)
+				local w, h = picture_size(handle, Route.ROUTE_PICTURE)
 				vint_set_property(handle, "anchor", x, y)
 				vint_set_property(handle, "rotation", angle)
-				vint_set_property(handle, "scale", GPS_LENGTH * zoom / w, GPS_WIDTH * zoom / h)
+				vint_set_property(handle, "scale", Route.GPS_LENGTH * zoom / w, Route.GPS_WIDTH * zoom / h)
 				vint_set_property(handle, "tint", r, g, b)
 				if not Gps_shown[gps_used] then
 					vint_set_property(handle, "visible", true)
@@ -1054,7 +1177,7 @@ local function place_route(map_x, map_y, heading, world_scale)
 			end
 		end
 	end
-	for i = gps_used + 1, GPS_ARROWS do
+	for i = gps_used + 1, Route.GPS_ARROWS do
 		if Gps_shown[i] then
 			vint_set_property(Gps_handles[i], "visible", false)
 			Gps_shown[i] = nil
@@ -1077,7 +1200,7 @@ local function place_route(map_x, map_y, heading, world_scale)
 			vint_set_property(Beacon_handles[1], "anchor", x, y)
 			vint_set_property(Beacon_handles[1], "rotation", heading)
 		end
-		size_icon(Beacon_handles[which], BEACON_PICTURE, Icon_units * (size or 1))
+		size_icon(Beacon_handles[which], Route.BEACON_PICTURE, Icon_units * (size or 1))
 	end
 	for i = 1, 2 do
 		local want = i == which
@@ -1094,16 +1217,16 @@ local function place_tags(map_x, map_y, radius, world_scale)
 	local count = 0
 	if Has_tags then
 		count = rfg_map_radio_tags(radius)
-		if count > TAGS then
-			count = TAGS
+		if count > Tag.TAGS then
+			count = Tag.TAGS
 		end
 	end
 	local phase = 0
 	if Sweep.clock ~= nil then
-		phase = Sweep.clock % TAG_RING_EVERY
+		phase = Sweep.clock % Tag.TAG_RING_EVERY
 	end
-	local part = phase / TAG_RING_SECONDS
-	for i = 1, TAGS do
+	local part = phase / Tag.TAG_RING_SECONDS
+	for i = 1, Tag.TAGS do
 		local handle = Tag_handles[i]
 		if handle ~= nil and i <= count and part < 1 then
 			local x, y = rfg_map_radio_tag(i)
@@ -1111,7 +1234,7 @@ local function place_tags(map_x, map_y, radius, world_scale)
 				vint_set_property(handle, "visible", true)
 				Tag_shown[i] = true
 			end
-			local size = TAG_RING_UNITS * part / BLIP_PIXELS
+			local size = Tag.TAG_RING_UNITS * part / BLIP_PIXELS
 			vint_set_property(handle, "anchor", (x - map_x) * world_scale, (y - map_y) * world_scale)
 			vint_set_property(handle, "scale", size, size)
 			vint_set_property(handle, "alpha", 1 - part)

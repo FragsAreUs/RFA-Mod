@@ -35,6 +35,8 @@ bool SetVelocity(BYTE* player, const float* velocity);
 // Where the camera has him look (the game's own look direction, 0x868700: from his eye to what he looks at), without
 // this mod's "standing still, he looks ahead".
 void CameraLook(BYTE* human, float* out);
+// Whether the world loaded is one of the Guerrilla worlds ([GuerrillaWorld] Worlds=, rfg).
+bool InGuerrillaWorld();
 }  // namespace gear
 
 namespace upgrades {
@@ -82,3 +84,20 @@ float AmmoFactor();
 // attacker's pack's attempt_ripple while its abilities have a ripple.
 void MeleeHit(BYTE* attacker, BYTE* target);
 }  // namespace backpacks
+
+namespace movement {
+// Guerrilla's movement and camera for the player (movement.cpp): its combat-ready timer, Armageddon's dodge played
+// against his own facing, Guerrilla's camera views and turn speeds in the Guerrilla worlds, and his turn rate. Hooks.
+void Init();
+// Each frame from the player's heading step, before his facing is chosen: the combat-ready timer (hammer: whether one
+// of Guerrilla's hammers is in his hands, a swing's 5 s), the camera's world switches, the settings read again.
+void Step(BYTE* player, bool hammer);
+// Whether Guerrilla's combat-ready timer runs for the player (fired, threw, swung, used a power; sprinting ends it).
+bool CombatReady();
+// Whether Guerrilla's rules are on ([GuerrillaGear] GuerrillaMovement=, live; 0: the earlier movement and Armageddon's camera).
+bool GuerrillaRules();
+// Whether his facing turns to where he moves this frame (the turn rate limit applies to that turn only).
+void SetTurningFree(bool free);
+// Its part of the in-game menus (F7, Guerrilla > Movement).
+void Menu(const RFAMenu* menu);
+}  // namespace movement

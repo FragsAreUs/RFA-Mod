@@ -69,6 +69,31 @@ public static class GuerrillaPlayerAnimations
     public const string MasonSetName = "rfg_mason", MasonSetFile = "rfg_mason.xtbl";
     const string MasonPrefix = "rfgm_";
 
+    /// <summary>
+    /// Mason's own blend tree: Armageddon's player tree ("player", new_pc.blend_treex) with its turret branch played as
+    /// Guerrilla plays a turret's gunner (human_get_turret_state_anim, RM 0xAC6510). Both games put a turret's gunner in
+    /// the turret weapon's animation group (Guerrilla the Turret Machinegun group, a constant; Armageddon the weapon's
+    /// Animation_Group, 0x882750), and Armageddon's player tree then plays only "walk low/medium/high left" by the gun's
+    /// pitch, held still unless the body turns: none of Guerrilla's turret stance. Guerrilla's picker blends, by the gun's
+    /// heading against the gunner's (atan2(x, z) of the gun's forward less that of the way from the gunner to the turret),
+    /// its five poses 25 degrees apart, "turret left" at -50 (Guerrilla's sign) through "turret slight left", "turret
+    /// middle", "turret slight right" to "turret right" at +50, two neighbours at a time and held past the ends; while the
+    /// body turns after the gun it plays "walk left" (the gun to the left) or "walk right" over them. Armageddon gives the
+    /// tree that heading as "turret aim heading" (0x86FE90 → human +0x1350, the other way about: its way to the turret less
+    /// the gun's), "turret mode" turning while the body turns after the gun (human +0xC0 bit 23, set past 45 degrees), and,
+    /// for the player, "turn shuffle" left or right and "turn shuffle speed scalar" from his turning input (0x870300 →
+    /// +0x1368, +0x135C). So the tree's turret branch here: aiming, the five poses on the heading at +50, +25, 0, -25, -50
+    /// degrees (Angle axes are written in degrees); turning, "walk left" or "walk right" by the turn shuffle, played as fast
+    /// as the input, the poses when there is none. Everything else is Armageddon's tree as it is; the people's build names
+    /// it for Mason (character.xtbl Blend_Tree) once this has written it.
+    /// </summary>
+    public const string MasonTreeName = "rfg mason", MasonTreeFile = "rfg_mason.blend_treex";
+    const string PlayerTreeFile = "new_pc.blend_treex", PlayerTreeName = "player";
+    /// <summary>The names Mason's tree's turret branch asks his set for, Guerrilla's turret groups' own.</summary>
+    static readonly string[] MasonTurretStates = ["turret left", "turret slight left", "turret middle", "turret slight right", "turret right", "walk left", "walk right"];
+    /// <summary>Where the new nodes' uids start: above every one of Armageddon's player tree's.</summary>
+    const int MasonTreeUids = 40000;
+
     /// <summary>Armageddon's own animations moved onto Mason's skeleton (<see cref="PlayerRetarget"/>), for the moves Guerrilla hasn't.</summary>
     const string ArmageddonPrefix = "rfgmd_";
 
@@ -84,6 +109,67 @@ public static class GuerrillaPlayerAnimations
     /// </summary>
     public const string BackpackSetName = "rfg_backpacks", GuerrillaBackpackSet = "BackPacks";
     const string BackpackSetTable = "backpacks.xtbl", BackpackPrefix = "rfgbp_";
+
+    /// <summary>
+    /// The moving items' set: Guerrilla's Weap_RM (misc.vpp_pc weap_rm.xtbl), which its remote charge, ammo box and
+    /// safehouse weapon locker name as their Anim_set (items_3d character_mesh): one Default group holding all three's
+    /// clips (the charge: stand closed, fly open, "place item"; the ammo box: crouch closed, sitting open, "custom" its
+    /// opening; the locker: closed, open, "open weapon locker" wpnlkr_clsd_opn and "close weapon locker"
+    /// wpnlkr_opnd_shtdwn, which Guerrilla's object_action_node::enter_node and exit_node play on it). Each item's clips
+    /// are for its own skeleton (8, 2 and 3 bones), and Guerrilla starts a streamed item in "stand" (item::stream), the
+    /// charge's closed clip, whatever the item. So the set is split by the skeleton its clips are for (<see
+    /// cref="ItemSets"/>): one set each, named rfg_ + the closed clip's stem (rfg_rm_charge, rfg_ammobox, rfg_wpnlkr), with
+    /// Guerrilla's names, its "stand" the item's own closed clip where it has none of its own; the item names the set of
+    /// its skeleton's bone count (GuerrillaWeapons). Its animations are only repacked (no person's skeleton), named rfgwr_
+    /// + Guerrilla's, loaded and kept by guerrilla_gear with the player's; the sets ride in the player's set file, as the
+    /// backpacks' set.
+    /// </summary>
+    public const string GuerrillaItemSet = "Weap_RM";
+    const string ItemSetTable = "weap_rm.xtbl", ItemPrefix = "rfgwr_";
+    /// <summary>Whether the items' sets are built at all (off for now: see where it's read).</summary>
+    static readonly bool ItemSetsBuilt = false;
+
+    /// <summary>One of Weap_RM's skeletons' sets (see <see cref="GuerrillaItemSet"/>): its name, the bones its clips move (the skeleton's less its "_end" points), its entries (group, State or Action, name, Guerrilla's clip).</summary>
+    public sealed record ItemSet(string Name, int Bones, List<(string Group, string Kind, string Id, string Clip)> Entries);
+
+    /// <summary>Weap_RM split by the skeleton its clips are for (each clip's bone count, its header's byte 0xB), in Guerrilla's order; none if Guerrilla's tables haven't it.</summary>
+    public static List<ItemSet> ItemSets(Packfile guerrillaTables, Packfile guerrillaAnims)
+    {
+        var sets = new List<ItemSet>();
+        if (guerrillaTables.Find(ItemSetTable) is not { } table) return sets;
+        var rfgSet = XtblFile.FromBytes(guerrillaTables.Read(table)).Entries.FirstOrDefault(e => e.Name.Equals("Skeleton_Set", StringComparison.OrdinalIgnoreCase) &&
+                         string.Equals(e.ValueOf("Name")?.Trim(), GuerrillaItemSet, StringComparison.OrdinalIgnoreCase));
+        if (rfgSet == null) return sets;
+        var byBones = new Dictionary<int, List<(string, string, string, string)>>();
+        var order = new List<int>();
+        foreach (var group in rfgSet.Element("Groups")?.Elements ?? [])
+        {
+            string groupName = group.ValueOf("group")?.Trim() ?? "";
+            foreach (var (list, kind) in new[] { ("States", "State"), ("Actions", "Action") })
+                foreach (var item in group.Element(list)?.Elements ?? [])
+                {
+                    if (item.ValueOf("ID")?.Trim() is not { Length: > 0 } id || item.Element("Animation")?.ValueOf("Filename")?.Trim() is not { Length: > 0 } clip) continue;
+                    if (guerrillaAnims.Find(Path.ChangeExtension(clip, ".anim_pc")) is not { } file) continue;
+                    var header = guerrillaAnims.Read(file);
+                    if (header.Length < 0x30) continue;
+                    int bones = header[0xB];
+                    if (!byBones.TryGetValue(bones, out var entries)) { byBones[bones] = entries = []; order.Add(bones); }
+                    entries.Add((groupName, kind, id, clip));
+                }
+        }
+        foreach (int bones in order)
+        {
+            var entries = byBones[bones];
+            var states = entries.Where(e => e.Item2 == "State").ToList();
+            var closed = states.FirstOrDefault(e => e.Item4.Contains("_clsd", StringComparison.OrdinalIgnoreCase));
+            if (closed.Item4 == null && states.Count > 0) closed = states[0];
+            string stem = closed.Item4 is { } c && c.IndexOf("_clsd", StringComparison.OrdinalIgnoreCase) is var at and > 0 ? c[..at] : $"weap_rm_{bones}";
+            if (closed.Item4 != null && !states.Any(e => e.Item3.Equals("stand", StringComparison.OrdinalIgnoreCase)))
+                entries.Insert(0, (closed.Item1, "State", "stand", closed.Item4));
+            sets.Add(new ItemSet("rfg_" + stem.ToLowerInvariant(), bones, entries));
+        }
+        return sets;
+    }
     const string MasonModel = "Mason.cmeshx", MasonRig = "Mason.rigx";  // Guerrilla's rfg_PC's
 
     /// <summary>Mason's bones (Guerrilla's player's 52 and his camera) and those every one of Guerrilla's people's skeletons has.</summary>
@@ -184,9 +270,11 @@ public static class GuerrillaPlayerAnimations
     /// <summary>
     /// The player's own one-off actions the campaign plays (guerrilla_people's GuerrillaPeople_PlayerAction): Guerrilla's
     /// house arrest frees a hostage with "free prisoner" (its group Default, plyr_frprsnr; the action node type Player
-    /// Free Hostage). Armageddon's player asks for none of them, so without them here the action finds no animation.
+    /// Free Hostage); the safehouse weapon locker plays "ambient open locker" and "ambient close locker"
+    /// (plyr_ambnt_opn_cbnt, plyr_ambnt_clse_cbnt; the action node Player Open Weapon Cabinet, guerrilla_hud's locker
+    /// walk-in). Armageddon's player asks for none of them, so without them here the action finds no animation.
     /// </summary>
-    static readonly string[] CampaignActions = ["free prisoner"];
+    static readonly string[] CampaignActions = ["free prisoner", "ambient open locker", "ambient close locker"];
 
     static readonly Dictionary<string, string[]> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -411,7 +499,7 @@ public static class GuerrillaPlayerAnimations
         // A set's table: each group as Guerrilla's game plays it (its own entries, then its parents'),
         // cut to the names Armageddon's player asks for, each Guerrilla's entry of that name or one that
         // plays the same. Returns how many states and actions it has.
-        int MakeSet(XtblElement skeletonSet, List<(string Rfg, string Ours)> groups, bool onDarius, string who, string rest)
+        int MakeSet(XtblElement skeletonSet, List<(string Rfg, string Ours)> groups, bool onDarius, string who, string rest, IEnumerable<string>? moreStates = null)
         {
             var setGroups = skeletonSet.AddElement("Groups");
             int places = 0;
@@ -459,7 +547,7 @@ public static class GuerrillaPlayerAnimations
                     entry.AddElement("Animation").AddElement("Filename", clip);
                     if (alias) aliased++; else direct++;
                 }
-                foreach (string id in askedStates) Add(outStates, "State", id, true);
+                foreach (string id in askedStates.Concat((moreStates ?? []).Where(s => !askedStates.Contains(s, StringComparer.OrdinalIgnoreCase)))) Add(outStates, "State", id, true);
                 foreach (string id in askedActions) Add(outActions, "Action", id, false);
                 int count = outStates.Elements.Count() + outActions.Elements.Count();
                 places += count;
@@ -482,7 +570,9 @@ public static class GuerrillaPlayerAnimations
         var masonSet = new XtblFile("<root><Table></Table></root>");
         var masonSkeletonSet = masonSet.Table!.AddElement("Skeleton_Set");
         masonSkeletonSet.AddElement("Name", MasonSetName);
-        int masonPlaces = MakeSet(masonSkeletonSet, masonGroups, false, "Mason's animations", "the rest from Armageddon's (below)");
+        // (and what his own tree's turret branch and its lowered gun ask for: MasonTreeName, MasonDownStates)
+        int masonPlaces = MakeSet(masonSkeletonSet, masonGroups, false, "Mason's animations", "the rest from Armageddon's (below)",
+                                  MasonTurretStates.Concat(MasonDownStates.Select(d => d.Down)));
 
         // The backpacks' own set (see BackpackSetName): Guerrilla's as it is, each state and action Armageddon's
         // tables know, its animations repacked.
@@ -532,6 +622,60 @@ public static class GuerrillaPlayerAnimations
             backpackSkeletonSet.AddElement("_Editor").AddElement("Category", "Entries");
             log.Add($"backpacks' set: {BackpackSetName} (Guerrilla's {GuerrillaBackpackSet}): {backpackPlaces} states and actions, {backpackFiles.Count} animations repacked" +
                     (unknown.Count > 0 ? $"; left out, Armageddon's tables haven't them: {string.Join(", ", unknown)}" : ""));
+        }
+
+        // The moving items' sets (see GuerrillaItemSet): Weap_RM split by skeleton, each state and action Armageddon's
+        // tables know, its animations repacked.
+        var itemFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);  // Guerrilla's x.animx → ours
+        var itemSkeletonSets = new List<XtblElement>();
+        int itemPlaces = 0;
+        {
+            // (Not built for now: the rfg world failed to load twice after they were, 2026-11-28 18:32 and 20:17, the game
+            // stopping on a synchronous file read during the load; taken out of the build entirely until that is found.)
+            var itemSets = ItemSetsBuilt ? ItemSets(guerrillaTables, guerrillaAnims) : [];
+            if (!ItemSetsBuilt) log.Add($"items' sets: Guerrilla's {GuerrillaItemSet} not built for now (ItemSetsBuilt); the remote charge, ammo box and weapon locker hold still");
+            else if (itemSets.Count == 0) log.Add($"items' sets: Guerrilla's {ItemSetTable} (set {GuerrillaItemSet}) isn't there; the remote charge, ammo box and weapon locker hold still");
+            var gameStates = Names("anim_states.xtbl");
+            var gameActions = Names("anim_actions.xtbl");
+            var unknown = new List<string>();
+            foreach (var itemSet in itemSets)
+            {
+                var skeletonSet = new XtblElement("Skeleton_Set");
+                skeletonSet.AddElement("Name", itemSet.Name);
+                var outGroups = skeletonSet.AddElement("Groups");
+                var groups = new Dictionary<string, (XtblElement States, XtblElement Actions)>(StringComparer.OrdinalIgnoreCase);
+                int places = 0;
+                foreach (var (groupName, kind, id, rfgFile) in itemSet.Entries)
+                {
+                    if (!ArmageddonGroups.Contains(groupName)) { unknown.Add($"group {groupName}"); continue; }
+                    if (!(kind == "State" ? gameStates : gameActions).Contains(id)) { unknown.Add($"{kind.ToLowerInvariant()} \"{id}\""); continue; }
+                    if (!itemFiles.TryGetValue(rfgFile, out var ours))
+                    {
+                        if (guerrillaAnims.Find(Path.ChangeExtension(rfgFile, ".anim_pc")) is not { } clip) { unreadable.Add($"{rfgFile} (in none of Guerrilla's files)"); continue; }
+                        ours = ItemPrefix + rfgFile.ToLowerInvariant();
+                        try { animations[Path.ChangeExtension(ours, ".anim_pc")] = GuerrillaAnimations.Recode(guerrillaAnims.Read(clip)); }
+                        catch (Exception e) when (e is InvalidDataException or ArgumentException or IndexOutOfRangeException) { unreadable.Add($"{rfgFile} ({e.Message})"); continue; }
+                        itemFiles[rfgFile] = ours;
+                    }
+                    if (!groups.TryGetValue(groupName, out var lists))
+                    {
+                        var outGroup = outGroups.AddElement("Group");
+                        outGroup.AddElement("group", groupName);
+                        groups[groupName] = lists = (outGroup.AddElement("States"), outGroup.AddElement("Actions"));
+                    }
+                    var entry = (kind == "State" ? lists.States : lists.Actions).AddElement(kind);
+                    entry.AddElement("ID", id);
+                    entry.AddElement("Animation").AddElement("Filename", ours);
+                    places++;
+                }
+                if (places == 0) continue;
+                skeletonSet.AddElement("_Editor").AddElement("Category", "Entries");
+                itemSkeletonSets.Add(skeletonSet);
+                itemPlaces += places;
+                log.Add($"items' sets: {itemSet.Name} (Guerrilla's {GuerrillaItemSet}, its {itemSet.Bones}-bone clips): {places} states and actions: " +
+                        string.Join(", ", itemSet.Entries.Select(e => $"{e.Id} {e.Clip}")));
+            }
+            if (unknown.Count > 0) log.Add($"items' sets: left out, Armageddon's tables haven't them: {string.Join(", ", unknown.Distinct())}");
         }
 
         // Armageddon's own moves for Mason (see MasonSetName).
@@ -687,7 +831,7 @@ public static class GuerrillaPlayerAnimations
         var gameNames = new HashSet<string>(fileEntries.Elements.Select(AnimationName).OfType<string>(), StringComparer.OrdinalIgnoreCase);
         var leftOut = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var ownFiles = new List<string>();
-        foreach (var made in new[] { dariusFiles, masonFiles, backpackFiles })
+        foreach (var made in new[] { dariusFiles, masonFiles, backpackFiles, itemFiles })
             foreach (var (rfgFile, ours) in made)
             {
                 if (made == dariusFiles && armageddonOwn.Contains(rfgFile)) continue;  // Armageddon's own, its own entry
@@ -733,8 +877,17 @@ public static class GuerrillaPlayerAnimations
         }
         else if (backpackPlaces > 0 && !hasBackpacks) log.Add("backpacks' set: left out with the player's sets (it rides in their file); the Shockwave and Rhino packs hold still");
         if (hasBackpacks) (hasDarius ? dariusSet : masonSet).Table!.AddElement(backpackSkeletonSet);
+        // The items' sets ride there too: a set more each.
+        bool hasItems = itemPlaces > 0 && (hasDarius || hasMason);
+        if (hasItems && otherSets + adding + (hasBackpacks ? 1 : 0) + itemSkeletonSets.Count > MaxAnimSets)
+        {
+            log.Add($"items' sets: left out, the game has no room for {itemSkeletonSets.Count} more sets; the remote charge, ammo box and weapon locker hold still");
+            hasItems = false;
+        }
+        else if (itemPlaces > 0 && !hasItems) log.Add("items' sets: left out with the player's sets (they ride in their file); the remote charge, ammo box and weapon locker hold still");
+        if (hasItems) foreach (var itemSkeletonSet in itemSkeletonSets) (hasDarius ? dariusSet : masonSet).Table!.AddElement(itemSkeletonSet);
         // A set left out takes its animations with it.
-        foreach (var (has, made) in new[] { (hasDarius, dariusFiles), (hasMason, masonFiles), (hasMason, armageddonFiles), (hasBackpacks, backpackFiles) })
+        foreach (var (has, made) in new[] { (hasDarius, dariusFiles), (hasMason, masonFiles), (hasMason, armageddonFiles), (hasBackpacks, backpackFiles), (hasItems, itemFiles) })
         {
             if (has) continue;
             foreach (string ours in made.Values.Where(o => !armageddonOwn.Contains(o)))
@@ -787,6 +940,23 @@ public static class GuerrillaPlayerAnimations
             setList.Table!.AddElement(listing);
             File.WriteAllBytes(path, table.ToBytes());
         }
+        // Mason's blend tree (MasonTreeName): in mods\guerrilla_world\, which guerrilla_world hands the game while it
+        // starts, and in the overrides, which the loader serves at each level load, listed in Armageddon's tree list.
+        string treePath = Path.Combine(worldFolder, MasonTreeFile);
+        if (hasMason && MasonTree(gameTables, log) is { } masonTree)
+        {
+            string tree = new System.Xml.Linq.XElement("root", new System.Xml.Linq.XElement("Version", "1"), new System.Xml.Linq.XElement("Blend_Trees", masonTree)).ToString();
+            File.WriteAllText(treePath, tree);
+            File.WriteAllText(OverrideLayout.NewFile(overrides, OverrideLayout.Weapons, MasonTreeFile), tree);
+            log.Add($"Mason's blend tree: \"{MasonTreeName}\" ({MasonTreeFile}), Armageddon's player tree with Guerrilla's turret stance; " +
+                    GuerrillaWalkerTrees.ListTreeFile(gameTables, worldFolder, overrides, MasonTreeFile, true));
+        }
+        else
+        {
+            if (File.Exists(treePath)) File.Delete(treePath);
+            OverrideLayout.Delete(overrides, MasonTreeFile);
+            GuerrillaWalkerTrees.ListTreeFile(gameTables, worldFolder, overrides, MasonTreeFile, false);
+        }
         foreach (var (file, data) in animations) File.WriteAllBytes(Path.Combine(folder, file), data);
         File.WriteAllBytes(Path.Combine(worldFolder, SetList), setList.ToBytes());
         File.WriteAllBytes(Path.Combine(worldFolder, FileList), fileList.ToBytes());
@@ -807,7 +977,7 @@ public static class GuerrillaPlayerAnimations
                     $"{masonFiles.Count} of Guerrilla's animations ({Megabytes(MasonPrefix):0.0} MB) and {armageddonFiles.Count} of Armageddon's ({Megabytes(ArmageddonPrefix):0.0} MB)), " +
                     $"for a character on Mason's skeleton to name in its Animation_Sets ({MasonSetFile})");
         log.Add($"player animations: in {folder}; the list of animations {fileEntries.Elements.Count()} of the {MaxAnimations} the game holds with guerrilla_vehicles; " +
-                $"set files {otherSetFiles + adding}, sets {otherSets + adding + (hasBackpacks ? 1 : 0)} of {MaxAnimSets}");
+                $"set files {otherSetFiles + adding}, sets {otherSets + adding + (hasBackpacks ? 1 : 0) + (hasItems ? itemSkeletonSets.Count : 0)} of {MaxAnimSets}");
         log.Add($"player animations: every set's states and actions: {total} (the game holds {GameMapPlaces}, {MapPlaces} with the guerrilla_gear mod)");
         if (fileEntries.Elements.Count() > MaxAnimations) log.Add($"WARNING: the list of animations has {fileEntries.Elements.Count()}, more than the {MaxAnimations} the game holds: the ones past it won't play");
         if (total > MapPlaces) log.Add($"WARNING: more states and actions than the {MapPlaces} places guerrilla_gear gives them: the game's memory would be spoilt");
@@ -853,6 +1023,108 @@ public static class GuerrillaPlayerAnimations
         foreach (string action in CampaignActions) Add(actions, action);
         return (states, actions);
     }
+
+    /// <summary>Mason's blend tree (see <see cref="MasonTreeName"/>): Armageddon's player tree with Guerrilla's turret branch, or null (a line in <paramref name="log"/> why).</summary>
+    static System.Xml.Linq.XElement? MasonTree(Packfile gameTables, List<string> log)
+    {
+        if (gameTables.Find(PlayerTreeFile) is not { } entry) { log.Add($"Mason's blend tree: no {PlayerTreeFile} in Armageddon's misc.vpp_pc; Mason keeps Armageddon's player tree"); return null; }
+        var document = System.Xml.Linq.XDocument.Parse(Encoding.Latin1.GetString(gameTables.Read(entry)).TrimStart('\uFEFF'));
+        static string? Text(System.Xml.Linq.XElement? e) => e?.Value.Trim();
+        var player = document.Descendants("Blend_Tree").FirstOrDefault(t => string.Equals(Text(t.Element("Name")), PlayerTreeName, StringComparison.OrdinalIgnoreCase));
+        if (player == null) { log.Add($"Mason's blend tree: {PlayerTreeFile} has no tree \"{PlayerTreeName}\"; Mason keeps Armageddon's player tree"); return null; }
+        var tree = new System.Xml.Linq.XElement(player);
+        tree.Element("Name")!.Value = MasonTreeName;
+        var turret = tree.Descendants("Node").FirstOrDefault(n => n.Element("State_Dependent") is { } d &&
+            string.Equals(Text(d.Element("State_Name")), "anim group", StringComparison.OrdinalIgnoreCase) &&
+            d.Descendants("State_Value").Any(v => string.Equals(Text(v), "Turret Machinegun", StringComparison.OrdinalIgnoreCase)));
+        if (turret?.Element("Nodes") is not { } branch) { log.Add($"Mason's blend tree: {PlayerTreeFile}'s player tree has no turret branch; Mason keeps Armageddon's player tree"); return null; }
+        if (tree.Element("States") is { } states && !states.Elements("State").Any(s => string.Equals(Text(s.Element("Name")), "turn shuffle", StringComparison.OrdinalIgnoreCase)))
+            states.Add(new System.Xml.Linq.XElement("State", new System.Xml.Linq.XElement("Name", "turn shuffle")));
+        int uid = MasonTreeUids;
+        System.Xml.Linq.XElement E(string name, params object[] content) => new(name, content);
+        System.Xml.Linq.XElement When(string state, string value) => E("State_Dependent", E("State_Name", state), E("State_Values", E("State_Value", value)));
+        // The five poses on the gun's heading (Armageddon's sign: Guerrilla's left is its plus).
+        System.Xml.Linq.XElement[] Poses() =>
+        [
+            .. new (string Pose, int Degrees)[] { ("turret left", 50), ("turret slight left", 25), ("turret middle", 0), ("turret slight right", -25), ("turret right", -50) }
+                .Select(p => E("Node", E("Name", p.Pose), E("Axis", "turret aim heading"), E("uid", uid++), E("Control", p.Degrees.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".0"),
+                               E("Animation_State_Tag", p.Pose)))
+        ];
+        // A turn's sidestep, as fast as the turning input (its sign the turn's way).
+        System.Xml.Linq.XElement Walk(string shuffle, string state, string from, string fromSpeed, string to, string toSpeed) =>
+            E("Node", E("Name", "shuffle " + shuffle), E("uid", uid++), When("turn shuffle", shuffle),
+              E("Nodes", E("Node", E("Name", "speed"), E("Axis", "turn shuffle speed scalar"), E("uid", uid++),
+                           E("Control_Start", from), E("Control_Start_Speed", fromSpeed), E("Control_End", to), E("Control_End_Speed", toSpeed),
+                           E("Animation_State_Tag", state), E("Flags", E("Flag", "Track Animation Separtely")))));
+        branch.ReplaceNodes(
+            E("Node", E("Name", "turning"), E("uid", uid++), When("turret mode", "turning"),
+              E("Nodes", Walk("left", "walk left", "-1.0", "1.0", "0.0", "0.0"), Walk("right", "walk right", "0.0", "0.0", "1.0", "1.0"),
+                         E("Node", E("Name", "shuffle none"), E("uid", uid++), When("turn shuffle", "none"), E("Nodes", Poses())))),
+            E("Node", E("Name", "aiming"), E("uid", uid++), When("turret mode", "aiming"), E("Nodes", Poses())));
+
+        // Not combat ready, the gun lowered (see MasonDownStates): each node that plays "ready" and "non-ready" alike
+        // keeps "ready", and a copy of it takes "non-ready" with Guerrilla's down names.
+        int split = 0;
+        foreach (var node in tree.Descendants("Node").Where(n => n.Element("State_Dependent") is { } d &&
+                     string.Equals(Text(d.Element("State_Name")), "ready mode", StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            var values = node.Element("State_Dependent")!.Element("State_Values")!;
+            var nonReady = values.Elements("State_Value").FirstOrDefault(v => string.Equals(Text(v), "non-ready", StringComparison.OrdinalIgnoreCase));
+            if (nonReady == null || values.Elements("State_Value").Count() < 2) continue;
+            var down = new System.Xml.Linq.XElement(node);
+            int changed = 0;
+            foreach (var tag in down.Descendants("Animation_State_Tag"))
+                if (MasonDownStates.FirstOrDefault(d => string.Equals(d.Ready, Text(tag), StringComparison.OrdinalIgnoreCase)) is { Down: { } name })
+                {
+                    tag.Value = name;
+                    changed++;
+                }
+            if (changed == 0) continue;
+            nonReady.Remove();
+            var downValues = down.Element("State_Dependent")!.Element("State_Values")!;
+            downValues.ReplaceNodes(E("State_Value", "non-ready"));
+            down.Element("Name")!.Value = "non-ready";
+            // New uids for the copy, and its own transitions (its walk, run and stand nodes' to one another) pointed at
+            // the copy's nodes, not the originals' (they named the ready branch's).
+            var renumbered = new Dictionary<string, string>();
+            foreach (var id in down.DescendantsAndSelf().Select(n => n.Element("uid")).OfType<System.Xml.Linq.XElement>())
+            {
+                string fresh = (uid++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                renumbered[id.Value.Trim()] = fresh;
+                id.Value = fresh;
+            }
+            foreach (var to in down.Descendants("to"))
+                if (renumbered.TryGetValue(to.Value.Trim(), out var fresh)) to.Value = fresh;
+            // Between the two, a fade of a quarter of a second (the tree's "ready mode" changes at its 500, at once, which
+            // Armageddon's player never showed: its two played the same); aiming keeps the 500.
+            void FadeTo(System.Xml.Linq.XElement from, System.Xml.Linq.XElement to)
+            {
+                var transitions = from.Element("Transitions");
+                if (transitions == null) { transitions = E("Transitions"); from.Add(transitions); }
+                transitions.Add(E("Transition", E("to", to.Element("uid")!.Value), E("Type", "1"), E("hyperfade_speed", ReadyFadeSpeed)));
+            }
+            FadeTo(node, down);
+            FadeTo(down, node);
+            node.AddAfterSelf(down);
+            split++;
+        }
+        log.Add($"Mason's blend tree: {split} \"ready / non-ready\" nodes split, the non-ready ones playing Guerrilla's lowered gun ({string.Join(", ", MasonDownStates.Select(d => d.Down))})");
+        return tree;
+    }
+
+    /// <summary>
+    /// Guerrilla's lowered gun (not combat ready: human_set_combat_ready's timer run out, guerrilla_gear's movement part):
+    /// its player groups' plain names (AK: "stand" plyr_rfl_std, "walk" and "run" its forward move tree's walk and run)
+    /// where combat ready plays "stand ready", "walk ready", "run ready" (plyr_rfl_rd_std, the _rdy move tree).
+    /// Armageddon's player tree plays its ready names for "ready" and "non-ready" alike; Mason's plays these for
+    /// "non-ready", which guerrilla_vehicles answers from Guerrilla's timer (GuerrillaGear_PlayerCombatReady). Guerrilla's
+    /// player doesn't strafe or back up lowered (its facing turns him), and crouches the same either way, so the rest
+    /// stays as ready.
+    /// </summary>
+    static readonly (string Ready, string Down)[] MasonDownStates = [("stand ready", "stand"), ("walk ready", "walk"), ("run ready", "run")];
+
+    /// <summary>The fade between Mason's ready and lowered branches: a transition of type 1 (a hyperfade) at this speed, the weight per second (Armageddon's trees use 3.0 for a fade of a third of a second), so about 0.25 s.</summary>
+    const string ReadyFadeSpeed = "4.0";
 
     /// <summary>
     /// Which of a Guerrilla blend tree's animations plays for one of Armageddon's names: its walking one
@@ -985,6 +1257,10 @@ public static class GuerrillaPlayerAnimations
         var own = ReadOwn(gearFolder);
         foreach (string set in own.Sets.Concat([SetFile, MasonSetFile]).Distinct(StringComparer.OrdinalIgnoreCase))
             foreach (string setPath in OverrideLayout.Delete(overrides, set)) yield return $"Deleted {setPath}";
+        string treePath = Path.Combine(worldFolder, MasonTreeFile);
+        if (File.Exists(treePath)) { File.Delete(treePath); yield return $"Deleted {treePath}"; }
+        foreach (string treeOverride in OverrideLayout.Delete(overrides, MasonTreeFile)) yield return $"Deleted {treeOverride}";
+        yield return GuerrillaWalkerTrees.ListTreeFile(null, worldFolder, overrides, MasonTreeFile, false);
         string setListPath = Path.Combine(worldFolder, SetList);
         if (File.Exists(setListPath) && own.Sets.Count > 0)
         {

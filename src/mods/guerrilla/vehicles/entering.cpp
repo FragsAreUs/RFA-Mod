@@ -50,6 +50,8 @@
 
 namespace gv {
 
+bool RidersEnterRequest(BYTE* human, BYTE* vehicle, int* enter, bool(__cdecl* next)(BYTE*, BYTE*, int*));  // riders.cpp
+
 namespace {
 
 constexpr DWORD kOnFootPermissions = 0x4D8830;  // cdecl, the player
@@ -141,8 +143,10 @@ bool __cdecl RequestEnter(BYTE* person, BYTE* vehicle, BYTE* request) {
                 break;
             }
     }
-    return g_requestEnter(person, vehicle, request);
+    // Then riders.cpp's rule (the rail vehicle's gun seat, its log), which hands it on to the game.
+    return RidersEnterRequest(person, vehicle, reinterpret_cast<int*>(request), reinterpret_cast<bool(__cdecl*)(BYTE*, BYTE*, int*)>(g_requestEnter));
 }
+
 
 void StartTeleportEntering() {
     const std::wstring list = rfa::IniString(L"GuerrillaVehicles", L"TeleportInteractions", L"Dummy");
@@ -180,6 +184,8 @@ Fn Hook(DWORD address, size_t prologue, const BYTE* opening, size_t size, void* 
 }
 
 }  // namespace
+
+bool EnterRequestHooked() { return g_requestEnter != nullptr; }
 
 void StartEntering() {
     g_everywhere = rfa::IniInt(L"GuerrillaVehicles", L"EnterVehiclesEverywhere", 1) != 0;

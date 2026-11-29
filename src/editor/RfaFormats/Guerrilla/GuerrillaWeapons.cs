@@ -662,6 +662,9 @@ public static class GuerrillaWeapons
     {
         readonly Packfile guerrillaMisc, guerrillaItems, gameItems, gameMisc;
         readonly Packfile? guerrillaItemsMp;  // items_mp.vpp_pc: the multiplayer's items (six of the backpacks)
+        readonly string guerrillaAnimsFile;  // anims.vpp_pc: the moving items' clips (their sets, GuerrillaPlayerAnimations.ItemSets)
+        static readonly bool ItemSetsOnItems = false;  // the remote charge, ammo box and locker name their Weap_RM sets (see where it's read)
+        List<GuerrillaPlayerAnimations.ItemSet>? itemSets;
         readonly XtblFile rfgWeapons, rfgItems, rfgInventory, rfgPatterns, rfgDrift, rfgShakes, gameShakes;
         readonly XtblFile weapons, items, inventory, ammo, patterns, drift, projectiles, meleeMoves, rfgMelee, meleeGroups, rfgMeleeGroups, bulletGroups, rfgBulletGroups, fades;
         readonly HashSet<string> effectMaterials;  // the materials Armageddon's rfg_effect_materials.xtbl has
@@ -748,6 +751,7 @@ public static class GuerrillaWeapons
             string guerrillaCache = Path.Combine(guerrilla, "build", "pc", "cache"), gameCache = Path.Combine(game, "build", "pc", "cache");
             guerrillaWorldFile = Path.Combine(guerrillaCache, "terr01_l0.vpp_pc");
             guerrillaMisc = Packfile.Open(Path.Combine(guerrillaCache, "misc.vpp_pc"));
+            guerrillaAnimsFile = Path.Combine(guerrillaCache, "anims.vpp_pc");
             guerrillaItems = Packfile.Open(Path.Combine(guerrillaCache, "items.vpp_pc"));
             guerrillaItemsMp = File.Exists(Path.Combine(guerrillaCache, "items_mp.vpp_pc")) ? Packfile.Open(Path.Combine(guerrillaCache, "items_mp.vpp_pc")) : null;
             gameMisc = Packfile.Open(Path.Combine(gameCache, "misc.vpp_pc"));
@@ -2189,14 +2193,28 @@ public static class GuerrillaWeapons
             if (entry.Element("character_mesh") is { } ourCharacterMesh && ourRig != null)
             {
                 if (ourCharacterMesh.Element("rig") is { } rigField) GuerrillaTableFit.Set(rigField, "Filename", Path.ChangeExtension(ourRig, ".rigx"));
-                // Its own animations (its moving parts): the Shockwave's and Rhino's packs' set BackPacks is ported with
-                // the player's animations (GuerrillaPlayerAnimations.BackpackSetName); any other set isn't yet.
+                // Its own animations (its moving parts), ported with the player's animations: the Shockwave's and Rhino's
+                // packs' set BackPacks (GuerrillaPlayerAnimations.BackpackSetName), and the remote charge's, ammo box's and
+                // weapon locker's Weap_RM, as the set made for its skeleton's bone count (GuerrillaPlayerAnimations.ItemSets).
                 if (ourCharacterMesh.ValueOf("Anim_set")?.Trim() is { Length: > 0 } set && !set.Equals("none", StringComparison.OrdinalIgnoreCase))
                 {
-                    bool backpacks = set.Equals(GuerrillaPlayerAnimations.GuerrillaBackpackSet, StringComparison.OrdinalIgnoreCase);
-                    GuerrillaTableFit.Set(ourCharacterMesh, "Anim_set", backpacks ? GuerrillaPlayerAnimations.BackpackSetName : "none");
-                    notes.Add(backpacks ? $"item {name}: its own animations: Guerrilla's set {set} as {GuerrillaPlayerAnimations.BackpackSetName} (with the player's animations)"
-                                        : $"item {name}: its own animations ({set}: its moving parts) not ported yet; it holds still");
+                    string? ourSet = set.Equals(GuerrillaPlayerAnimations.GuerrillaBackpackSet, StringComparison.OrdinalIgnoreCase) ? GuerrillaPlayerAnimations.BackpackSetName : null;
+                    // (Not named on the items for now: the first run with them, 2026-11-28 18:31, quit loading the world
+                    // with the game's "Someone is accessing cfile synchronously, but it is locked!" as the zones' items
+                    // streamed in. Armageddon's own items' clips are all Preload True, read from anims.vpp_pc at start-up;
+                    // ours are guerrilla_gear's, Preload False, and an item that streams in with an animation set
+                    // seemingly loads those by name then. The sets and their clips are built all the same.)
+                    if (ItemSetsOnItems && set.Equals(GuerrillaPlayerAnimations.GuerrillaItemSet, StringComparison.OrdinalIgnoreCase) && Rigs.TryGetValue(ourRig, out var rigBytes))
+                    {
+                        itemSets ??= GuerrillaPlayerAnimations.ItemSets(guerrillaMisc, Packfile.Open(guerrillaAnimsFile));
+                        // A clip counts the bones it moves (its header's byte 0xB); the skeleton has its end points too
+                        // (the ammo box's Lid_End, the locker's left_door_end and right_door_end), which nothing moves.
+                        int bones = RfaFormats.Meshes.Rig.Read(rigBytes).Bones.Count(b => !b.Name.EndsWith("_end", StringComparison.OrdinalIgnoreCase));
+                        ourSet = itemSets.FirstOrDefault(s => s.Bones == bones)?.Name;
+                    }
+                    GuerrillaTableFit.Set(ourCharacterMesh, "Anim_set", ourSet ?? "none");
+                    notes.Add(ourSet != null ? $"item {name}: its own animations: Guerrilla's set {set} as {ourSet} (with the player's animations)"
+                                             : $"item {name}: its own animations ({set}: its moving parts) not ported yet; it holds still");
                 }
             }
             var flags = entry.Element("Item_Flags");

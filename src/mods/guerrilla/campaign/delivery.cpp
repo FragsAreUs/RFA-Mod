@@ -55,6 +55,7 @@
 #include "activity_base.h"
 #include "handle_kinds.h"
 #include "liberation.h"
+#include "marker_looks.h"
 #include "messages.h"
 #include "save.h"
 #include "tables.h"
@@ -135,7 +136,6 @@ constexpr float kNearSquared = 30.0f * 30.0f;  // the routes looked at: their st
 // take the scale so). Guerrilla shows it while the end node is streamed in (object_delivery_node::stream); here while
 // the player is within the zones' streaming reach of it.
 const char* const kRingEffect = "rfg_gp_marker_target_a";
-constexpr float kRingScale = 0.65f;
 constexpr float kRingUp = 0.02f;
 constexpr float kRingShowSquared = 340.0f * 340.0f, kRingHideSquared = 400.0f * 400.0f;
 // The retry (activity_guerrilla_express_replay, activity_force_start_generic).
@@ -627,6 +627,11 @@ protected:
         const float playerAway = Squared(PositionOf(player), route_->end->pos);
         if (ringEffect_ == -1 && playerAway < kRingShowSquared) ShowRing();
         else if (ringEffect_ >= 0 && playerAway > kRingHideSquared) HideRing();
+        // Guerrilla's ground marker look each frame (its alpha follows the camera): marker_looks.h.
+        if (ringEffect_ >= 0) {
+            const float at[3] = {route_->end->pos.x, route_->end->pos.y + kRingUp, route_->end->pos.z};
+            markers::GroundMarkerLook(ringEffect_, at, route_->definition->endRadius);
+        }
     }
 
     void End() override {
@@ -677,12 +682,13 @@ private:
             ringEffect_ = -2;  // not tried again this run
             return;
         }
-        const float scale = route_->definition->endRadius * kRingScale;
-        const float turn[9] = {scale, 0, 0, 0, scale, 0, 0, 0, scale};
+        // objective_highlight_ground_marker_add: played unscaled; its size, alpha and tint each frame (marker_looks.h).
+        const float turn[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         const Vector at{route_->end->pos.x, route_->end->pos.y + kRingUp, route_->end->pos.z};
         ringEffect_ = EffectsPlay(number, &at.x, turn, true, kNone, -1, kNone, false, 0, 0);
-        rfa::LogDetail("Transporter %s: the end's ground ring %s (%.1f m ring, scale %.2f)", route_->definition->name.c_str(),
-                 ringEffect_ >= 0 ? "shown" : "couldn't be played", route_->definition->endRadius, scale);
+        if (ringEffect_ >= 0) markers::GroundMarkerLook(ringEffect_, &at.x, route_->definition->endRadius);
+        rfa::LogDetail("Transporter %s: the end's ground ring %s (%.1f m ring)", route_->definition->name.c_str(),
+                 ringEffect_ >= 0 ? "shown" : "couldn't be played", route_->definition->endRadius);
         if (ringEffect_ < 0) ringEffect_ = -2;
     }
 

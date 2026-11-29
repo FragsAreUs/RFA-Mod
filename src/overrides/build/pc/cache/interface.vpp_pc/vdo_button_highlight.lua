@@ -119,7 +119,10 @@ end -- [RFA]
 -- [RFA] A Modern menu screen (main menu, pause menu) is restyled once by rfa_theme_screen and then kept moving by
 -- [RFA] one thread of its own (rfa_theme_screen_thread), which does everything that moves:
 -- [RFA]   - the panel behind the list is a dark glass pane (the screen's own mask, which darkens what's behind it),
--- [RFA]     and it unfolds upward as the menu opens and glides to its new size when the menu changes tier;
+-- [RFA]     and it unfolds upward as the menu opens and glides to its new size when the menu changes tier. Its height
+-- [RFA]     is the game's; its sides fit the list's entries as they show on screen (the game's width is the list's
+-- [RFA]     whole size, which counts the boxes, little texts and blur the style hides, so it ran far past the words);
+-- [RFA]   - the highlight reaches across the panel, to just inside its right edge, the same for every entry;
 -- [RFA]   - an accent rail runs down the panel's left edge and a thin accent line along its top, both following the
 -- [RFA]     panel, the rail breathing gently;
 -- [RFA]   - the entries come in one after another (a fade and a short slide from the left) each time a list is drawn;
@@ -133,6 +136,10 @@ local RFA_HIDE = {"techno_bits", "right_dags", "right_dags_1", "right_dags_1_1",
 	"techno_text1", "techno_text2", "tech_corner", "ruin_tech"} -- [RFA] the game's decorations (both screens)
 local RFA_PANEL_TWEENS = {"menu_dag_group_alpha_twn_1", "menu_dag_group_alpha_twn_2", "menu_dag_group_alpha_twn_3",
 	"menu_dag_group_alpha_twn_4", "menu_dag_group_alpha_twn_5"} -- [RFA] the panel's fades (made full: see the tint)
+local RFA_PAD_LEFT = 4 -- [RFA] the panel's room left of the highlight (the panel's units: the screen's 1280 x 720)
+local RFA_PAD_RIGHT = 40 -- [RFA] its room right of the widest entry (the highlight's fading end goes there)
+local RFA_HL_INSET = 4 -- [RFA] the highlight ends this far inside the panel's right edge
+local RFA_HL_FUDGE = 15 -- [RFA] what the game's Vdo_button_highlight:set_width adds to the width it is given
 
 local function rfa_abs(v) if v < 0 then return -v end return v end -- [RFA] (no math library here)
 local function rfa_clamp01(v) if v < 0 then return 0 elseif v > 1 then return 1 end return v end -- [RFA]
@@ -201,6 +208,9 @@ local function rfa_theme_wrap(list) -- [RFA]
 		local group = Vdo_base_object:new("highlight_group", self.handle) -- [RFA]
 		local from_x, from_y = group:get_property("anchor") -- [RFA]
 		local r = move_cursor(self, direction, ...) -- [RFA]
+		if self.rfa_hl_w ~= nil and self.highlight ~= nil and rfa_theme_modern() then -- [RFA] the game sized it to the entry:
+			self.highlight:set_width(self.rfa_hl_w) -- [RFA] across the panel again (the screen's thread sets the width)
+		end -- [RFA]
 		if direction ~= nil and direction ~= 0 and from_y ~= nil and rfa_theme_modern() then -- [RFA]
 			local to_x, to_y = group:get_property("anchor") -- [RFA]
 			self.rfa_glide = {handle = group.handle, x = to_x, from = from_y, to = to_y} -- [RFA]
@@ -219,7 +229,7 @@ function rfa_theme_screen(lists) -- [RFA]
 	local pack = vint_document_find(RFA_THEME_PACK) ~= 0 -- [RFA]
 	local state = (first ~= nil) and first.rfa_screen or nil -- [RFA]
 	if state == nil then -- [RFA]
-		state = {lists = lists, hidden = {}, tweens = {}, tints = {}, clock = 0, track = {}} -- [RFA]
+		state = {lists = lists, hidden = {}, tweens = {}, tints = {}, clock = 0} -- [RFA]
 		for i, name in ipairs(RFA_HIDE) do -- [RFA]
 			local object = vint_object_find(name) -- [RFA]
 			if object ~= 0 and vint_get_property(object, "visible") ~= false then -- [RFA]
@@ -285,6 +295,18 @@ function rfa_theme_screen(lists) -- [RFA]
 	end -- [RFA]
 end -- [RFA]
 
+-- [RFA] The list the panel fits now (the main and pause menus' reset_mask_size say, as they size the panel for one
+-- [RFA] of their two lists; before the first, the screen's first list).
+function rfa_theme_active_list(list) -- [RFA]
+	for id, state in pairs(rfa_states()) do -- [RFA]
+		if type(state) == "table" and state.lists ~= nil then -- [RFA]
+			for i, other in ipairs(state.lists) do -- [RFA]
+				if other == list then state.active = list end -- [RFA]
+			end -- [RFA]
+		end -- [RFA]
+	end -- [RFA]
+end -- [RFA]
+
 -- [RFA] Puts back what the Modern style changed on a screen (back to Classic, or the thread failed).
 local function rfa_theme_screen_undo(state) -- [RFA]
 	for i, object in ipairs(state.hidden) do pcall(vint_set_property, object, "visible", true) end -- [RFA]
@@ -303,11 +325,21 @@ end -- [RFA]
 
 -- [RFA] Leaves every moving thing where the game wants it (the thread is ending).
 local function rfa_theme_screen_settle(state) -- [RFA]
-	for key, t in pairs(state.track) do -- [RFA]
-		if t.tx ~= nil then pcall(vint_set_property, t.handle, t.prop, t.tx, t.ty) end -- [RFA]
+	local game = state.panel and state.panel.game -- [RFA] the panel as the game last sized it, where it put it
+	if game ~= nil then -- [RFA]
+		pcall(vint_set_property, state.bg1, "anchor", 0, 0) -- [RFA]
+		pcall(vint_set_property, state.bg2, "anchor", 0, 0) -- [RFA]
+		pcall(vint_set_property, state.bg1, "scale", game.bg1[1], game.bg1[2]) -- [RFA]
+		pcall(vint_set_property, state.bg2, "scale", game.bg2[1], game.bg2[2]) -- [RFA]
+		pcall(vint_set_property, state.corner, "anchor", game.corner[1], game.corner[2]) -- [RFA]
 	end -- [RFA]
+	state.panel = nil -- [RFA]
 	for i, list in ipairs(state.lists) do -- [RFA]
 		if list ~= nil then -- [RFA]
+			if list.rfa_hl_w ~= nil then -- [RFA] the highlight as long as its entry again (the game's move_cursor sizes it)
+				list.rfa_hl_w = nil -- [RFA]
+				if list.list_data ~= nil and list.move_cursor ~= nil then pcall(list.move_cursor, list, 0) end -- [RFA]
+			end -- [RFA]
 			local g = list.rfa_glide -- [RFA]
 			if g ~= nil then pcall(vint_set_property, g.handle, "anchor", g.x, g.to) end -- [RFA]
 			list.rfa_glide = nil -- [RFA]
@@ -327,26 +359,117 @@ local function rfa_theme_screen_settle(state) -- [RFA]
 	end -- [RFA]
 end -- [RFA]
 
--- [RFA] A property the game sets now and then (the panel's size), eased toward each new value it is given.
-local function rfa_track(state, handle, prop, start_y_zero, k) -- [RFA]
+-- [RFA] Where an element lands on screen (pixels: left, top, right, bottom), or nil if the game can't say.
+local function rfa_bbox(handle) -- [RFA]
 	if handle == nil or handle == 0 then return nil end -- [RFA]
-	local key = handle .. prop -- [RFA]
-	local t = state.track[key] -- [RFA]
-	local x, y = vint_get_property(handle, prop) -- [RFA]
-	if x == nil or y == nil then return nil end -- [RFA]
-	if t == nil then -- [RFA] first seen: unfold from nothing
-		t = {handle = handle, prop = prop, cx = x, cy = start_y_zero and 0 or y, tx = x, ty = y, wx = nil} -- [RFA]
-		state.track[key] = t -- [RFA]
-	elseif t.wx == nil or rfa_abs(x - t.wx) > 0.5 or rfa_abs(y - t.wy) > 0.5 then -- [RFA] the game set it anew
-		t.tx, t.ty = x, y -- [RFA]
+	local ok, x1, y1, x2, y2 = pcall(vint_get_bbox, handle) -- [RFA]
+	if not ok or type(x1) ~= "number" or type(x2) ~= "number" or x2 <= x1 then return nil end -- [RFA]
+	return x1, y1, x2, y2 -- [RFA]
+end -- [RFA]
+
+-- [RFA] A list's entries on screen (pixels): the left of their words, and the right of the widest as the highlight
+-- [RFA] shows it (0.9: the highlighted entry's words; the others, at their own size, scaled to it). Nil if unknown.
+local function rfa_list_words(list) -- [RFA]
+	local shown = Vdo_base_object:new("menu_list_button_text", list.handle) -- [RFA] the highlighted entry's words
+	local left, top, right = rfa_bbox(shown.handle) -- [RFA]
+	if left == nil then return nil end -- [RFA]
+	local widest = right - left -- [RFA]
+	local data = list.list_data -- [RFA]
+	if data ~= nil and data.buttons ~= nil then -- [RFA]
+		for i, button in pairs(data.buttons) do -- [RFA]
+			if i ~= data.current_idx then -- [RFA] (the highlighted one's own words are hidden)
+				local words = Vdo_base_object:new("text", button.handle) -- [RFA]
+				local x1, y1, x2 = rfa_bbox(words.handle) -- [RFA]
+				if x1 ~= nil then -- [RFA]
+					local ok, scale = pcall(vint_get_property, words.handle, "text_scale") -- [RFA]
+					if not ok or type(scale) ~= "number" or scale <= 0 then scale = 0.7 end -- [RFA] (the game's)
+					local width = (x2 - x1) * 0.9 / scale -- [RFA]
+					if width > widest then widest = width end -- [RFA]
+				end -- [RFA]
+			end -- [RFA]
+		end -- [RFA]
 	end -- [RFA]
-	t.cx = t.cx + (t.tx - t.cx) * k -- [RFA]
-	t.cy = t.cy + (t.ty - t.cy) * k -- [RFA]
-	if rfa_abs(t.tx - t.cx) < 0.25 then t.cx = t.tx end -- [RFA]
-	if rfa_abs(t.ty - t.cy) < 0.25 then t.cy = t.ty end -- [RFA]
-	vint_set_property(handle, prop, t.cx, t.cy) -- [RFA]
-	t.wx, t.wy = vint_get_property(handle, prop) -- [RFA] (as it reads back)
-	return t -- [RFA]
+	return left, left + widest -- [RFA]
+end -- [RFA]
+
+-- [RFA] One frame of the panel: its height from the game (reset_mask_size: the list's height and a pad), its sides
+-- [RFA] fitted to the entries, eased toward both; and the highlight of the list it fits, across it. The mask's
+-- [RFA] pieces are written here every frame (the square mask_bg1 and mask_bg2, the corner at their top right), so
+-- [RFA] whatever the game writes in between is its new size. Returns the panel ({off, width, h, cw}) or nil.
+local function rfa_panel_frame(state, dx, k) -- [RFA]
+	local bg1, bg2, corner = state.bg1, state.bg2, state.corner -- [RFA]
+	if bg1 == nil or bg1 == 0 or bg2 == nil or bg2 == 0 or corner == nil or corner == 0 then return nil end -- [RFA]
+	local x1, y1 = vint_get_property(bg1, "scale") -- [RFA]
+	if type(x1) ~= "number" or type(y1) ~= "number" then return nil end -- [RFA]
+	local p = state.panel -- [RFA]
+	if p == nil or p.wrote == nil or rfa_abs(x1 - p.wrote[1]) > 0.5 or rfa_abs(y1 - p.wrote[2]) > 0.5 then -- [RFA] the game sized it
+		local w2, h2 = vint_get_property(bg2, "scale") -- [RFA]
+		local cx, cy = vint_get_property(corner, "anchor") -- [RFA]
+		if p == nil then -- [RFA] first seen: unfold from nothing
+			local cw = vint_get_property(corner, "screen_size") -- [RFA]
+			if type(cw) ~= "number" or cw <= 0 then cw = 50 end -- [RFA] (the corner's picture)
+			p = {cw = cw, off = 0, width = w2, h = 0} -- [RFA]
+			state.panel = p -- [RFA]
+		end -- [RFA]
+		p.game = {bg1 = {x1, y1}, bg2 = {w2, h2}, corner = {cx, cy}} -- [RFA]
+		p.h_t = -y1 -- [RFA]
+		p.off_t, p.width_t = 0, w2 -- [RFA] (the game's, until the entries are measured)
+	end -- [RFA]
+
+	-- [RFA] The sides: measured on screen against the panel's left edge and width as they are now drawn.
+	local list = state.active or state.lists[1] -- [RFA]
+	local highlight = list and list.highlight -- [RFA]
+	local px1, py1, px2 = rfa_bbox(bg1) -- [RFA]
+	local drawn = p.width - p.cw -- [RFA] (mask_bg1's width)
+	if px1 ~= nil and drawn > 4 and highlight ~= nil and highlight.left ~= nil and list.list_data ~= nil then -- [RFA]
+		local ratio = (px2 - px1) / drawn -- [RFA] pixels to the panel's units
+		local bar = rfa_bbox(highlight.left.handle) -- [RFA] the highlight's left end
+		local words_left, words_right = rfa_list_words(list) -- [RFA]
+		if bar ~= nil and words_left ~= nil and ratio > 0 then -- [RFA]
+			local origin = dx + p.off -- [RFA] where px1 is, in the panel's units
+			local leftmost = bar -- [RFA]
+			if words_left < leftmost then leftmost = words_left end -- [RFA]
+			local left = origin + (leftmost - px1) / ratio - RFA_PAD_LEFT -- [RFA]
+			local right = origin + (words_right - px1) / ratio + RFA_PAD_RIGHT -- [RFA]
+			if right - left < p.cw + 40 then right = left + p.cw + 40 end -- [RFA]
+			p.off_t, p.width_t = left - dx, right - left -- [RFA]
+			-- [RFA] The highlight to just inside the right edge (where the panel is going): its right end moves with
+			-- [RFA] the width it is given, by the pixels per unit its middle piece shows.
+			local target = px1 + (right - RFA_HL_INSET - origin) * ratio -- [RFA]
+			local cx1, cy1, cx2 = rfa_bbox(highlight.center.handle) -- [RFA]
+			local rx1, ry1, rx2 = rfa_bbox(highlight.right.handle) -- [RFA]
+			local units = vint_get_property(highlight.center.handle, "screen_size") -- [RFA] (its width + the fudge)
+			if cx1 ~= nil and rx2 ~= nil and type(units) == "number" and units > 1 then -- [RFA]
+				local per_unit = (cx2 - cx1) / units -- [RFA]
+				if per_unit > 0 then -- [RFA]
+					local width = units - RFA_HL_FUDGE + (target - rx2) / per_unit -- [RFA]
+					if width < 20 then width = 20 end -- [RFA]
+					if list.rfa_hl_w == nil or rfa_abs(width - list.rfa_hl_w) > 0.5 then -- [RFA]
+						list.rfa_hl_w = width -- [RFA]
+						highlight:set_width(width) -- [RFA]
+					end -- [RFA]
+				end -- [RFA]
+			end -- [RFA]
+		end -- [RFA]
+	end -- [RFA]
+
+	-- [RFA] Eased toward where it's going, and written.
+	p.off = p.off + (p.off_t - p.off) * k -- [RFA]
+	p.width = p.width + (p.width_t - p.width) * k -- [RFA]
+	p.h = p.h + (p.h_t - p.h) * k -- [RFA]
+	if rfa_abs(p.off_t - p.off) < 0.25 then p.off = p.off_t end -- [RFA]
+	if rfa_abs(p.width_t - p.width) < 0.25 then p.width = p.width_t end -- [RFA]
+	if rfa_abs(p.h_t - p.h) < 0.25 then p.h = p.h_t end -- [RFA]
+	local lower = p.h - p.cw -- [RFA] (mask_bg2 stops below the corner)
+	if lower < 0 then lower = 0 end -- [RFA]
+	vint_set_property(bg1, "anchor", p.off, 0) -- [RFA]
+	vint_set_property(bg2, "anchor", p.off, 0) -- [RFA]
+	vint_set_property(bg1, "scale", p.width - p.cw, -p.h) -- [RFA]
+	vint_set_property(bg2, "scale", p.width, -lower) -- [RFA]
+	vint_set_property(corner, "anchor", p.off + p.width - p.cw, -p.h) -- [RFA]
+	local wx, wy = vint_get_property(bg1, "scale") -- [RFA] (as it reads back)
+	p.wrote = {wx, wy} -- [RFA]
+	return p -- [RFA]
 end -- [RFA]
 
 -- [RFA] One frame of a screen's motion.
@@ -358,25 +481,25 @@ local function rfa_theme_screen_frame(state, dt) -- [RFA]
 	local accent = COLOR_HIGHLIGHT_BAR -- [RFA]
 
 	-- [RFA] The panel, and the rail and line on it.
-	local bg1 = rfa_track(state, state.bg1, "scale", true, k) -- [RFA]
-	rfa_track(state, state.bg2, "scale", true, k) -- [RFA]
-	local corner = rfa_track(state, state.corner, "anchor", true, k) -- [RFA]
-	if bg1 ~= nil and state.rail ~= nil and state.rail ~= 0 and state.line ~= 0 and state.glow ~= 0 then -- [RFA]
-		local dx, dy = vint_get_property(state.dag, "anchor") -- [RFA]
-		local height = -bg1.cy -- [RFA]
-		local width = bg1.cx -- [RFA]
-		if corner ~= nil then width = corner.cx end -- [RFA] (the line stops where the corner begins)
+	local dx, dy = vint_get_property(state.dag, "anchor") -- [RFA] (the mask's place: the panel's bottom left, the game's)
+	local panel = nil -- [RFA]
+	if type(dx) == "number" and type(dy) == "number" then panel = rfa_panel_frame(state, dx, k) end -- [RFA]
+	if panel ~= nil and state.rail ~= nil and state.rail ~= 0 and state.line ~= 0 and state.glow ~= 0 then -- [RFA]
+		local left = dx + panel.off -- [RFA]
+		local height = panel.h -- [RFA]
+		local width = panel.width - panel.cw -- [RFA] (the line stops where the corner begins)
 		if height < 0 then height = 0 end -- [RFA]
-		vint_set_property(state.rail, "anchor", dx - 6, dy - height) -- [RFA] (drawn downward: a flipped one doesn't show)
+		if width < 0 then width = 0 end -- [RFA]
+		vint_set_property(state.rail, "anchor", left - 6, dy - height) -- [RFA] (drawn downward: a flipped one doesn't show)
 		vint_set_property(state.rail, "scale", 3, height) -- [RFA]
 		vint_set_property(state.rail, "tint", accent.R, accent.G, accent.B) -- [RFA]
 		vint_set_property(state.rail, "alpha", 0.75 + 0.25 * wave) -- [RFA]
-		vint_set_property(state.glow, "anchor", dx - 12, dy - height) -- [RFA]
+		vint_set_property(state.glow, "anchor", left - 12, dy - height) -- [RFA]
 		vint_set_property(state.glow, "scale", 15, height) -- [RFA]
 		vint_set_property(state.glow, "tint", accent.R, accent.G, accent.B) -- [RFA]
 		vint_set_property(state.glow, "alpha", 0.06 + 0.08 * wave) -- [RFA]
 		local grown = rfa_ease_out(clock / 0.6) -- [RFA] the line draws itself across as the menu opens
-		vint_set_property(state.line, "anchor", dx, dy - height) -- [RFA]
+		vint_set_property(state.line, "anchor", left, dy - height) -- [RFA]
 		vint_set_property(state.line, "scale", width * grown, 2) -- [RFA]
 		vint_set_property(state.line, "tint", accent.R, accent.G, accent.B) -- [RFA]
 		vint_set_property(state.line, "alpha", 0.55) -- [RFA]

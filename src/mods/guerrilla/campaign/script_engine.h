@@ -181,6 +181,17 @@ void StopListening(void* listener);
 // copies them, keeping the group's: here each run loads its file again); Terminate frees every script of the group in
 // lists 0, 1 and 2 (script_free_script 0x915990). Each returns how many scripts it did, -1 for a group not known.
 bool LoadFile(const char* file);
+// Whether the game's script reader is hooked (rfa_mods.ini [GuerrillaCampaign] Scripts=1): without it LoadFile reads
+// nothing, and why an activity's script didn't load is that, not a missing file.
+bool ReaderOn();
+// Whether the game's files are locked for synchronous reads now (cf_open's flag, 0x290A67D: set while a level streams
+// in, and in the rfg world in play too: our raid reads found it set every frame for six minutes, 2026-11-28 21:39). A script file read then (the reader opens it synchronously) stops
+// the game ("Someone is accessing cfile synchronously, but it is locked!"). So LoadFile, while it's set: in play, reads
+// the way the game's own synchronous read in play does (0x540840: the lock off and a pause around the read, the lock
+// back); while a level loads, reads nothing (read again once the level is in).
+bool FilesLocked();
+// Why a script file wasn't read, for an activity's log line.
+const char* WhyNotRead();
 int ActivateGroup(const char* group);
 int TerminateGroup(const char* group);
 
@@ -191,5 +202,11 @@ void AddHandleKind(const char* tag, HandleLookup lookup);
 
 // Hooks the script reader (once). False if the game's code couldn't be hooked.
 bool HookScriptReader();
+
+// Which worlds the words are for: before each script file is read, Guerrilla's words (and the reader's Guerrilla-only
+// tags) are put in where `guerrillaWorld` says the world is one of Guerrilla's, and Armageddon's own definitions of the
+// same words are put back elsewhere, so Armageddon's missions played in the same session keep theirs. Without a test
+// set, Guerrilla's apply everywhere.
+void SetWorldTest(bool (*guerrillaWorld)());
 
 }  // namespace campaign::script

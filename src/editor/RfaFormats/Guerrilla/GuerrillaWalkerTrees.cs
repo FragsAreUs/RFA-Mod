@@ -183,25 +183,53 @@ public sealed class GuerrillaWalkerTrees
     /// their legs threw whatever touched them).</summary>
     public string Write(Packfile gameTables, string modFolder, string overrides)
     {
-        string listPath = Path.Combine(modFolder, FileList), treePath = Path.Combine(modFolder, TreeFile);
-        string listOverride = Path.Combine(overrides, ListOverride), treeOverride = OverrideLayout.NewFile(overrides, OverrideLayout.Vehicles, TreeFile);
+        string treePath = Path.Combine(modFolder, TreeFile), treeOverride = OverrideLayout.NewFile(overrides, OverrideLayout.Vehicles, TreeFile);
         if (made.Count == 0)
         {
-            foreach (string path in new[] { listPath, treePath, listOverride, treeOverride }) if (File.Exists(path)) File.Delete(path);
+            foreach (string path in new[] { treePath, treeOverride }) if (File.Exists(path)) File.Delete(path);
+            ListTreeFile(gameTables, modFolder, overrides, TreeFile, false);
             return "Walkers: no blend trees made";
         }
         var file = new XDocument(new XElement("root", new XElement("Version", "1"), new XElement("Blend_Trees", made.Values.Select(m => m.Tree))));
-        var list = XDocument.Parse(System.Text.Encoding.UTF8.GetString(gameTables.Read(gameTables.Find(FileList) ?? throw new InvalidDataException($"no {FileList} in Armageddon's misc.vpp_pc"))).TrimStart('﻿'));
-        var files = list.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("files", StringComparison.OrdinalIgnoreCase)) ?? throw new InvalidDataException($"{FileList} has no <files>");
-        if (!files.Elements().Any(f => f.Value.Trim().Equals(TreeFile, StringComparison.OrdinalIgnoreCase))) files.Add(new XElement("file", TreeFile));
-        foreach (var (tree, fileList) in new[] { (treePath, listPath), (treeOverride, listOverride) })
+        foreach (string tree in new[] { treePath, treeOverride })
         {
             Directory.CreateDirectory(Path.GetDirectoryName(tree)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(fileList)!);
             File.WriteAllText(tree, file.ToString());
-            File.WriteAllText(fileList, list.ToString());
         }
-        return $"Walkers: {made.Count} blend trees ({string.Join(", ", made.Keys.Select(TreeName))}) in mods\\guerrilla_world\\{TreeFile}, listed in {FileList}; "
-               + $"the same in {treeOverride} and overrides\\{ListOverride}, for the game's reading of them at each level load";
+        return $"Walkers: {made.Count} blend trees ({string.Join(", ", made.Keys.Select(TreeName))}) in mods\\guerrilla_world\\{TreeFile} and {treeOverride}; "
+               + ListTreeFile(gameTables, modFolder, overrides, TreeFile, true);
+    }
+
+    /// <summary>
+    /// One of our tree files listed in Armageddon's list of them (<paramref name="listed"/>), or taken out of it, in both
+    /// copies (the mod's folder's and the overrides', <see cref="Write"/>), the others' entries kept: the walkers' trees
+    /// (the vehicles' build) and Mason's (the weapons' build, GuerrillaPlayerAnimations) share the list. It starts from
+    /// the copy written already, else Armageddon's (<paramref name="gameTables"/>, its misc.vpp_pc; null: nothing to do
+    /// without a copy). Once none of ours is left (our files' names start "rfg_"; Armageddon's none) both copies go.
+    /// A line for the log.
+    /// </summary>
+    public static string ListTreeFile(Packfile? gameTables, string modFolder, string overrides, string treeFile, bool listed)
+    {
+        string listPath = Path.Combine(modFolder, FileList), listOverride = Path.Combine(overrides, ListOverride);
+        string? text = File.Exists(listPath) ? File.ReadAllText(listPath)
+                     : gameTables?.Find(FileList) is { } entry ? System.Text.Encoding.UTF8.GetString(gameTables.Read(entry)) : null;
+        if (text == null) return $"{treeFile} isn't listed ({FileList} not written)";
+        var list = XDocument.Parse(text.TrimStart('﻿'));
+        var files = list.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("files", StringComparison.OrdinalIgnoreCase)) ?? throw new InvalidDataException($"{FileList} has no <files>");
+        var mine = files.Elements().Where(f => f.Value.Trim().Equals(treeFile, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (listed && mine.Count == 0) files.Add(new XElement("file", treeFile));
+        if (!listed) foreach (var f in mine) f.Remove();
+        if (!files.Elements().Any(f => f.Value.Trim().StartsWith("rfg_", StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (string path in new[] { listPath, listOverride }) if (File.Exists(path)) File.Delete(path);
+            return $"{treeFile} not listed; {FileList} has none of ours left (both copies deleted)";
+        }
+        foreach (string path in new[] { listPath, listOverride })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, list.ToString());
+        }
+        return listed ? $"listed in {FileList} (mods\\guerrilla_world\\ and overrides\\{ListOverride}), for the game's start and each level load"
+                      : $"{treeFile} taken out of {FileList}";
     }
 }

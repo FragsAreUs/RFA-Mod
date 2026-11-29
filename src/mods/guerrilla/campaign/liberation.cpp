@@ -98,6 +98,11 @@ void LoadDistricts() {
                 district.liberatedMarauder = entry.Int("liberated_marauder");
                 district.liberatedEdf = entry.Int("liberated_edf");
                 district.minEdfProgression = entry.Int("min_progression_edf");
+                if (const tables::Element* tint = entry.Child("VFX_tint")) {
+                    district.vfxTint[0] = tint->Number("R", 255.0f) / 255.0f;
+                    district.vfxTint[1] = tint->Number("G", 255.0f) / 255.0f;
+                    district.vfxTint[2] = tint->Number("B", 255.0f) / 255.0f;
+                }
                 if (const tables::Element* flags = entry.Child("District_Flags"))
                     for (const tables::Element& flag : flags->children) {
                         district.fixedMorale |= _stricmp(flag.text.c_str(), "disable_morale_change") == 0;

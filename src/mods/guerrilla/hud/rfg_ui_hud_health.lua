@@ -15,9 +15,14 @@
 -- The parts of Armageddon's HUD (the document ui_hud) that this one replaces.
 local ARMAGEDDON_PARTS = { "health_grp", "low_health", "compass_group", "GPS_arrow_group" }
 
--- The meter's length and height at full health, in Guerrilla's layout.
+-- The meter's length and height at full health, in Guerrilla's layout. Its length is the player's body armour's, as
+-- Guerrilla's health_change sets it (its armor_level: the upgrade player_armor, the mod's rfg_armor_level): with none,
+-- half of it, centred (the meter moved onto health_anchor's x); level 1 the whole; level 2 the whole for the first
+-- half of the health, and the armour's own bar (armor_meter, ARMOR_LENGTH long) for the rest. A vehicle's: the whole.
 local METER_LENGTH = 358
 local METER_HEIGHT = 6
+local ARMOR_LENGTH, ARMOR_HEIGHT = 372, 50
+local Meter_anchor = nil	-- { x, y, half_x }: the meter's place in the document, and the half bar's x (health_anchor's)
 
 -- How long the meter stays up once health is full again (on foot) or after a change (for a
 -- vehicle), and how long it takes to fade away, in seconds.
@@ -37,7 +42,7 @@ local VEHICLE_R, VEHICLE_G, VEHICLE_B = 1.0, 0.74, 0.26
 
 local Armageddon_hud		-- Armageddon's HUD document, as it was when its parts were faded out
 local Had_health = false	-- Armageddon's first update after a load is often a false 0
-local Shown_health, Shown_target, Shown_visible	-- what is on screen, so only changes are acted on
+local Shown_health, Shown_target, Shown_visible, Shown_armor	-- what is on screen, so only changes are acted on
 
 -- For finding out what goes wrong, from rfa_mods.ini (through the loader's rfa_get_setting):
 -- [GuerrillaHud] Log=1 writes what this script finds and every health update it gets to
@@ -146,9 +151,12 @@ function rfg_ui_hud_health_init()
 	end
 	log_pictures("at load")
 
+	local meter_x, meter_y = vint_get_property(find("health_meter_main"), "anchor")
+	local half_x = vint_get_property(find("health_anchor"), "anchor")
+	Meter_anchor = { x = meter_x, y = meter_y, half_x = half_x }
 	vint_set_property(find("health_bar_main"), "visible", false)
 	vint_set_property(find("health_meter_main"), "visible", false)
-	vint_set_property(find("armor_meter_main"), "visible", false)	-- Armageddon has no armour to show
+	vint_set_property(find("armor_meter_main"), "visible", false)	-- until body armour's level 2 (see METER_LENGTH)
 	vint_set_property(find("radiation_icon"), "visible", false)	-- nor radiation
 	vint_set_child_tween_state(find("radiation_anim"), TWEEN_STATE_DISABLED)
 	vint_set_child_tween_state(find("health_meter_flash_anim"), TWEEN_STATE_DISABLED)
@@ -201,11 +209,15 @@ function rfg_ui_hud_health_update(di_h, event_type)
 		Armageddon_hud = fade_armageddon_parts(0)
 	end
 
-	if health == Shown_health and target_name == Shown_target and visible == Shown_visible then
+	local on_foot = target_name == "player"
+	local armor = 1
+	if on_foot and _GetAnyGlobalSilent("rfg_armor_level") ~= nil then
+		armor = rfg_armor_level()
+	end
+	if health == Shown_health and target_name == Shown_target and visible == Shown_visible and armor == Shown_armor then
 		return
 	end
-	Shown_health, Shown_target, Shown_visible = health, target_name, visible
-	local on_foot = target_name == "player"
+	Shown_health, Shown_target, Shown_visible, Shown_armor = health, target_name, visible, armor
 
 	-- The blood: the player's own health only, stronger as it drops, gone when full.
 	local blood = find("health_bar_main")
@@ -247,8 +259,28 @@ function rfg_ui_hud_health_update(di_h, event_type)
 		vint_set_property(vehicle_bar, "visible", true)
 	end
 	vint_set_property(find("health_dag_group"), "visible", false)
-	vint_set_property(find("the_health_meter_clip"), "clip_size", health * METER_LENGTH, METER_HEIGHT)
-	vint_set_property(find("the_health_meter_bg"), "scale", METER_LENGTH, METER_HEIGHT)
+	-- Its length by the body armour (see METER_LENGTH).
+	local length, filled, armor_filled = METER_LENGTH, health * METER_LENGTH, 0
+	local x = Meter_anchor and Meter_anchor.x or nil
+	if armor == 0 then
+		length = METER_LENGTH * 0.5
+		filled = health * length
+		x = Meter_anchor and Meter_anchor.half_x or nil
+	elseif armor >= 2 then
+		local over = health * 2 - 1
+		if over >= 0 then
+			filled, armor_filled = METER_LENGTH, over * ARMOR_LENGTH
+		else
+			filled = health * METER_LENGTH * 2
+		end
+	end
+	if x ~= nil then
+		vint_set_property(meter, "anchor", x, Meter_anchor.y)
+	end
+	vint_set_property(find("armor_meter_main"), "visible", armor >= 2)
+	vint_set_property(find("armor_meter"), "scale", armor_filled, ARMOR_HEIGHT)
+	vint_set_property(find("the_health_meter_clip"), "clip_size", filled, METER_HEIGHT)
+	vint_set_property(find("the_health_meter_bg"), "scale", length, METER_HEIGHT)
 
 	-- Flashing when low.
 	local flash_at = FLASH_ON_FOOT

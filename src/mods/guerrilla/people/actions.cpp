@@ -85,6 +85,7 @@ struct Type {
     int stateIndex = -2, entryIndex = -1, exitIndex = -1;  // -2: not looked up yet
     int prop = -1;  // its ambient prop (g_props), or -1
     bool ambientLines = false;  // node_flags allow_ambient_lines: its people say Guerrilla's everyday lines
+    bool keepHeight = false;    // node_flags ignore_y: put on the spot at the person's own height (see Step)
 };
 std::vector<PropKind> g_props;
 struct Node {
@@ -161,6 +162,9 @@ void ReadNodes() {
         else if (f[0] == "lines" && f.size() >= 2) {
             if (auto type = typeIndex.find(f[1]); type != typeIndex.end()) g_types[type->second].ambientLines = true;
         }
+        else if (f[0] == "keepheight" && f.size() >= 2) {
+            if (auto type = typeIndex.find(f[1]); type != typeIndex.end()) g_types[type->second].keepHeight = true;
+        }
         else if (f[0] == "prop" && f.size() >= 9) {
             auto type = typeIndex.find(f[1]);
             if (type == typeIndex.end()) continue;
@@ -215,21 +219,21 @@ bool Resolve(Type& t) {
 // script_point_enable (bit 10) snapped to its parent: the target's model tag "Action_Node" (object::
 // get_tag_index_from_name, then get_tag_world_coords; Armageddon's object virtuals +0x2C and +0x30, Guerrilla's +0x34 and
 // +0x38: the tag's index by its lower-case name, then its world place and axes) and the type's offset in its axes, the
-// heading turned from its forward. Once a node, the first time its spot is wanted; without the parent or its tag
-// the builder's spot (its parent's own place) stays.
+// heading turned from its forward. Once a node, the first time its spot is wanted with the parent in the world (it
+// is asked again until the parent has streamed in); without its tag the builder's spot (its parent's own place) stays.
 using TagIndexFn = int(__thiscall*)(BYTE* object, const char* name);
 using TagWorldFn = bool(__thiscall*)(BYTE* object, int index, V3* place, M3* axes, const V3* basePlace, const M3* baseAxes);
 int g_tagSpots = 0, g_tagMissing = 0;
 
 void SpotFromTag(Node& n, const Type& t) {
     if (n.tagTried || n.tagParent == kNone) return;
-    n.tagTried = true;
     BYTE* parent = WorldObject(kWorld, nullptr, n.tagParent);
-    if (!parent) {
+    if (!parent) {  // not streamed in yet (a mover can come after its squad): asked again next time
         ++g_tagMissing;
-        RFA_LOG_DETAIL_FIRST(8, "Actions: a %s node's parent 0x%08X isn't in the world; its spot stays the builder's", t.name.c_str(), n.tagParent);
+        RFA_LOG_DETAIL_FIRST(8, "Actions: a %s node's parent 0x%08X isn't in the world yet; the builder's spot until it is", t.name.c_str(), n.tagParent);
         return;
     }
+    n.tagTried = true;
     BYTE* vtable = *reinterpret_cast<BYTE**>(parent);
     const int index = (*reinterpret_cast<TagIndexFn*>(vtable + 0x2C))(parent, "action_node");
     V3 place{};
@@ -339,7 +343,12 @@ void Step(BYTE* human, Actor& a, int now) {
             }
             const V3 f{n.fx, 0, n.fz};
             const M3 facing{{f.z, 0, -f.x}, {0, 1, 0}, f};
-            Teleport(human, &n.spot, &facing, true);
+            // node_flags ignore_y: Guerrilla's enter takes the person's own height for the spot's (RM 0xAA406C, before
+            // set_action_starting_orient). Put at the spot's, the Eos Store Clerk stood 1.365 m under the floor its
+            // counter stands on and dropped through the ground (0x89FF0272 at rfg_08_09's store, 2026-11-28).
+            V3 place = n.spot;
+            if (t.keepHeight) place.y = Pos(human).y;
+            Teleport(human, &place, &facing, true);
             SetStance(human, kStanding);
             SetStateOverride(human, t.stateIndex);
             Play(human, t.stateIndex, t.entryIndex);

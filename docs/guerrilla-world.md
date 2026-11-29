@@ -112,10 +112,27 @@ in a command prompt, or add `| Out-Host` in PowerShell.
 - You play Alex Mason, in his own coat, with Guerrilla's animations and Armageddon's extra moves
   (dodging, free running, the head stomp and the Nano Forge). His jump is Armageddon's. Mason's
   Nano Forge glove gives off a cyan light, as Darius's does.
-- You move with Armageddon's movement, except that walking and running turn Mason to face where
-  you go, all the way round, as sprinting does. Aim or shoot and he faces where the camera looks
-  again. Standing still, the camera turns freely. Darius walks the same way in Armageddon's own
-  levels (with `guerrilla_gear` on). Mason sprints for as long as you hold the button.
+- By default Mason moves the earlier way: walking turns him 360° to where you go, he faces the camera
+  for 1.5 s after an attack, standing still doesn't turn him, and the camera is Armageddon's.
+- With `[GuerrillaGear] GuerrillaMovement=1` (F7, Guerrilla > Movement), off while it's being tuned,
+  Mason moves by Guerrilla's rules on Armageddon's movement:
+  - Walking and running turn him to face where you go, also after you've shot. Backing up (S, or S
+    with A or D) he backpedals facing the camera's way, combat ready or not; sprinting, he turns and
+    runs.
+  - Standing still, the camera turns freely around him.
+  - Aim and he faces where the camera looks.
+  - Fire, throw, swing or use a power and for a while he's "combat ready": his head and upper body
+    follow the camera's aim, and standing still he turns to it. Otherwise he looks where he's going,
+    and a reload while backing up doesn't twist him round.
+  - Sprinting ends combat ready, and he sprints for as long as you hold the button.
+  - Armageddon's dodge roll stays: running toward the camera, it's a forward roll the way you run.
+  - In the Guerrilla world the camera is Guerrilla's: farther back, slower to turn while you aim or
+    sprint, and it never swings behind him by itself.
+  - Darius moves the same way in Armageddon's own levels (with `guerrilla_gear` on), with
+    Armageddon's camera.
+  - F7, Guerrilla > Movement sets how fast he turns, and whether the camera turns slower while you
+    sprint, and can put back the earlier movement (360 degrees walking, Armageddon's camera)
+    (`[GuerrillaGear]` in rfa_mods.ini).
 - When you die, the death screen offers **CONTINUE**: you wake at the nearest safehouse in that
   district, with the weapons and ammo you had and the world as you left it.
 - **Saving:** the pause menu's **SAVE GAME** saves the moment you're in, then opens the save screen
